@@ -265,6 +265,10 @@ pub struct AudioTrackDto {
     pub is_default: bool,
     pub direct_play: bool,
     pub night_mode: bool,
+    /// In an MP4 or QuickTime file: a sound Chrome and Edge play silent from the file, which the
+    /// HLS stream converts ([`crate::playback::browsers_need_conversion`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_conversion: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -625,6 +629,7 @@ pub fn build_media_summary_with_options(
 
     let file_path = primary_file.map(|f| f.path.clone()).unwrap_or_default();
 
+    let is_mp4 = primary_file.is_some_and(crate::playback::is_mp4_container);
     let mut audio_tracks: Vec<AudioTrackDto> = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Audio)
@@ -648,6 +653,7 @@ pub fn build_media_summary_with_options(
                 is_default: t.is_default,
                 direct_play: converts_or_plays(&t.codec),
                 night_mode: false,
+                needs_conversion: is_mp4 && crate::playback::browsers_need_conversion(&t.codec),
             }
         })
         .collect();
@@ -670,6 +676,7 @@ pub fn build_media_summary_with_options(
                 is_default: false,
                 direct_play: false,
                 night_mode: true,
+                needs_conversion: false,
             });
         }
     }
@@ -730,20 +737,22 @@ pub fn build_media_summary_with_options(
     };
 
     // Matroska and MPEG-TS always go through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
-    // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
-    // it, and that a browser only plays its first audio track: another track needs the HLS
+    // DTS / TrueHD / ALAC sound (and a few PCM kinds) needs the HLS remux (with Opus conversion)
+    // in browsers that can't decode it, and that a browser only plays its first audio track: another track needs the HLS
     // remux, which plays the track the player names. The web player picks HLS for those only.
     // A WebM file also plays directly, but for its other audio tracks.
     let is_mkv = primary_file.is_some_and(|f| {
         crate::playback::is_hls_container(f) || crate::playback::is_transport_stream(f)
     });
-    let mp4_needs_hls_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
-        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+    let mp4_needs_hls_audio = is_mp4
+        // A file with sound only goes through HLS too.
+        && video_track.is_none_or(|t| crate::playback::is_hls_video_codec(&t.codec))
         && (audio_tracks_iter().count() > 1
             || audio_track.is_some_and(|t| {
                 crate::playback::is_dolby_audio_codec(&t.codec)
                     || crate::playback::is_dts_audio_codec(&t.codec)
                     || crate::playback::is_truehd_audio_codec(&t.codec)
+                    || crate::playback::browsers_need_conversion(&t.codec)
             }));
     let webm_needs_hls_audio = primary_file.is_some_and(crate::playback::is_webm_container)
         && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
@@ -751,14 +760,11 @@ pub fn build_media_summary_with_options(
     let hls_url = (is_mkv || mp4_needs_hls_audio || webm_needs_hls_audio)
         .then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     // The streamer transcodes the default decodable video track of a Matroska, WebM or MP4 file
-    // (MPEG-2 only from Matroska: the MP4 reader does not know it). Not offered for Dolby Vision
-    // Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
+    // (MPEG-2 and VP8 only from Matroska or WebM: the MP4 reader does not know them). Not
+    // offered for Dolby Vision Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
     // on ARM boards and NAS, whose RAM cannot hold the decoder's 4K reference pictures.
     // The HLS routes refuse the same cases (`playback::video_transcode_refusal`).
-    let transcode_track = crate::playback::transcode_video_track(
-        video_tracks_iter(),
-        primary_file.is_some_and(crate::playback::is_mp4_container),
-    );
+    let transcode_track = crate::playback::transcode_video_track(video_tracks_iter(), is_mp4);
     let transcode_refusal = transcode_track.and_then(|t| {
         crate::playback::video_transcode_refusal(
             t,
@@ -906,7 +912,7 @@ fn format_video_codec(codec: &str) -> String {
         // DivX 3 and the Microsoft codec it came from.
         "msmpeg4v1" | "msmpeg4v2" | "msmpeg4v3" => "MS-MPEG-4".to_owned(),
         "h264" | "avc" | "h.264" => "H.264".to_owned(),
-        "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "ProRes".to_owned(),
+        "prores" | "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "ProRes".to_owned(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -924,7 +930,9 @@ fn format_audio_codec(codec: &str, channels: Option<i32>) -> String {
         }
         "pcm_bluray" => "LPCM",
         "flac" => "FLAC",
+        "alac" => "ALAC",
         "opus" => "Opus",
+        pcm if is_pcm_name(pcm) => "PCM",
         other => return other.to_ascii_uppercase(),
     };
     if ch.is_empty() {
@@ -932,6 +940,28 @@ fn format_audio_codec(codec: &str, channels: Option<i32>) -> String {
     } else {
         format!("{label} {ch}")
     }
+}
+
+/// Uncompressed sound: the scanner's names (`pcm`, `pcm_s16le`…), or the code of a QuickTime
+/// file it could not read more of.
+pub(crate) fn is_pcm_name(codec: &str) -> bool {
+    crate::playback::is_pcm_audio_codec(codec)
+        || matches!(
+            codec,
+            "sowt"
+                | "twos"
+                | "raw"
+                | "none"
+                | "in24"
+                | "in32"
+                | "fl32"
+                | "fl64"
+                | "lpcm"
+                | "alaw"
+                | "ulaw"
+                | "ipcm"
+                | "fpcm"
+        )
 }
 
 fn format_channels(channels: i32) -> String {
@@ -1367,6 +1397,10 @@ mod tests {
             ("/m/anime.mkv", "h264", true),
             ("/m/old.mkv", "mpeg4", false),
             ("/m/clip.webm", "vp9", true),
+            ("/m/clip.webm", "vp8", true),
+            ("/m/camera.mov", "prores", true),
+            ("/m/camera.mkv", "prores", true),
+            ("/m/clip.mp4", "vp8", false),
             ("/m/clip.avi", "mpeg2video", false),
             ("/m/dvd.mp4", "mpeg2video", false),
         ] {
@@ -1384,6 +1418,45 @@ mod tests {
                 "{path} ({codec})"
             );
         }
+    }
+
+    #[test]
+    fn a_sound_chrome_plays_silent_from_an_mp4_offers_the_converted_stream() {
+        let item = item();
+        for (path, codec, converted, shown) in [
+            ("/m/a.m4v", "alac", true, "ALAC 5.1"),
+            ("/m/a.mov", "pcm_f64le", true, "PCM 5.1"),
+            ("/m/a.mov", "pcm_s16le", false, "PCM 5.1"),
+            ("/m/a.mov", "pcm_s24be", false, "PCM 5.1"),
+            ("/m/a.mov", "sowt", false, "PCM 5.1"),
+            ("/m/a.mp4", "aac", false, "AAC 5.1"),
+        ] {
+            let f = file(&item, path);
+            let mut sound = track(&f, TrackKind::Audio, codec, true);
+            sound.channels = Some(6);
+            let tracks = vec![track(&f, TrackKind::Video, "h264", true), sound];
+            let summary = build_media_summary(&item, &[f], &tracks, &[], Vec::new(), None);
+            assert_eq!(summary.hls_url.is_some(), converted, "{path} ({codec})");
+            assert_eq!(summary.audio_tracks[0].needs_conversion, converted);
+            assert_eq!(summary.audio_tracks[0].codec, shown);
+            assert_eq!(summary.specs.audio_format, shown);
+        }
+        // The same without a picture: an album in a single file.
+        let f = file(&item, "/m/a.m4v");
+        for (codec, converted) in [("alac", true), ("aac", false)] {
+            let tracks = [track(&f, TrackKind::Audio, codec, true)];
+            let files = std::slice::from_ref(&f);
+            let summary = build_media_summary(&item, files, &tracks, &[], Vec::new(), None);
+            assert_eq!(summary.hls_url.is_some(), converted, "sound only ({codec})");
+        }
+        // A Matroska file goes through HLS anyway: nothing to tell the player.
+        let f = file(&item, "/m/a.mkv");
+        let tracks = vec![
+            track(&f, TrackKind::Video, "h264", true),
+            track(&f, TrackKind::Audio, "alac", true),
+        ];
+        let summary = build_media_summary(&item, &[f], &tracks, &[], Vec::new(), None);
+        assert!(!summary.audio_tracks[0].needs_conversion);
     }
 
     #[test]

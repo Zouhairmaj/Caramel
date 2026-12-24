@@ -1376,6 +1376,97 @@ fn an_hevc_sps_cut_after_its_size_keeps_the_size() {
     );
 }
 
+/// Uncompressed sound in a `.mov` or `.mp4`: the same name as ffprobe's, whatever the four-letter
+/// code, the byte order and the version of the sample entry (`CAR-388`).
+#[test]
+fn differential_quicktime_pcm_and_alac() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files: Vec<(&str, &str, &str, &str)> = [
+        "pcm_s16le",
+        "pcm_s16be",
+        "pcm_s24le",
+        "pcm_s24be",
+        "pcm_s32le",
+        "pcm_s32be",
+        "pcm_f32le",
+        "pcm_f32be",
+        "pcm_f64le",
+        "pcm_f64be",
+        "pcm_alaw",
+        "pcm_mulaw",
+        "pcm_u8",
+        "pcm_s8",
+        "alac",
+    ]
+    .into_iter()
+    .map(|codec| (codec, "48000", "2", "mov"))
+    .collect();
+    // Above 65,535 Hz the rate no longer fits the old entry: `lpcm`, version 2.
+    files.extend([
+        ("pcm_s24le", "96000", "2", "mov"),
+        ("pcm_f32le", "96000", "6", "mov"),
+        ("pcm_s16be", "96000", "1", "mov"),
+        ("pcm_s16le", "48000", "6", "mov"),
+        ("alac", "44100", "6", "m4v"),
+    ]);
+    for (codec, rate, channels, ext) in files {
+        let path = dir.path().join(format!("{codec}-{rate}-{channels}.{ext}"));
+        run_ffmpeg(&[
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=320x240:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            codec,
+            "-ar",
+            rate,
+            "-ac",
+            channels,
+            path.to_str().unwrap(),
+        ]);
+        let probe = probe_file(&path).expect("probe");
+        assert_eq!(probe.tracks[1].codec, codec);
+        assert_matches_ffprobe(&probe, &run_ffprobe(&path), ext);
+    }
+}
+
+#[test]
+fn differential_prores() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, profile) in [
+        ("proxy.mov", "0"),
+        ("hq.mov", "3"),
+        ("4444.mov", "4"),
+        ("hq.mkv", "3"),
+    ] {
+        let path = dir.path().join(name);
+        run_ffmpeg(&[
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=320x240:rate=24",
+            "-c:v",
+            "prores_ks",
+            "-profile:v",
+            profile,
+            path.to_str().unwrap(),
+        ]);
+        let probe = probe_file(&path).expect("probe");
+        let ext = path.extension().unwrap().to_str().unwrap();
+        assert_matches_ffprobe(&probe, &run_ffprobe(&path), ext);
+    }
+}
+
 /// Writes a 12 s AVI with FFmpeg: a 640x352 film at 23.976 pictures per second and a 48 kHz
 /// tone, encoded as `codecs` say.
 fn write_avi(dir: &TempDir, name: &str, codecs: &[&str]) -> std::path::PathBuf {

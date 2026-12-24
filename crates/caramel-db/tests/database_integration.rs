@@ -2311,3 +2311,50 @@ async fn original_language_is_kept_and_missing_ones_are_listed() {
         Some("ko")
     );
 }
+
+/// Migration 0025 (CAR-388): files whose tracks carry a raw QuickTime code are read again at the
+/// next scan, the others are not.
+#[tokio::test]
+async fn files_with_raw_quicktime_codes_are_read_again() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Films", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("library");
+    let movie = sample_movie(lib.id, "Clip", 2020, "");
+    db.upsert_media_item(&movie).await.expect("movie");
+    let mut files = Vec::new();
+    for (path, codec, channels, read_again) in [
+        ("/media/movies/a.mov", "sowt", 2, true),
+        ("/media/movies/b.mkv", "V_PRORES", 2, true),
+        ("/media/movies/c.mov", "raw ", 2, true),
+        ("/media/movies/d.mov", "pcm_s16le", 2, false),
+        ("/media/movies/e.mkv", "flac", 8, false),
+        // What was stored for 96 kHz sound.
+        ("/media/movies/f.mov", "alac", 1_089_957_888, true),
+        ("/media/movies/g.mov", "aac", 1_089_957_888, true),
+    ] {
+        let file = playback_file(&movie, path);
+        let mut track = playback_track(&file, TrackKind::Audio, None);
+        track.codec = codec.to_owned();
+        track.channels = Some(channels);
+        db.upsert_media_file(&file).await.expect("file");
+        db.replace_media_tracks(file.id, &[track])
+            .await
+            .expect("track");
+        files.push((path, read_again));
+    }
+    sqlx::raw_sql(include_str!("../migrations/0025_quicktime_codec_names.sql"))
+        .execute(db.pool())
+        .await
+        .expect("migration");
+    for (path, read_again) in files {
+        let modified_at: String =
+            sqlx::query_scalar("SELECT modified_at FROM media_files WHERE path = ?")
+                .bind(path)
+                .fetch_one(db.pool())
+                .await
+                .expect("modified_at");
+        assert_eq!(modified_at.starts_with("1970-"), read_again, "{path}");
+    }
+}

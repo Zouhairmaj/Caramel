@@ -23,6 +23,8 @@ export interface AudioTrack {
   streamIndex?: number;
   /** A Night Mode entry (dialogue boost, stereo): `streamIndex` is 1000 + the real track's. */
   nightMode?: boolean;
+  /** Plays silent from the file in Chrome and Edge (ALAC, a few PCM kinds): HLS converts it. */
+  needsConversion?: boolean;
 }
 
 export interface SubtitleTrack {

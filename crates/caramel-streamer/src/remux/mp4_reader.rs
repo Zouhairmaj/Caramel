@@ -13,6 +13,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind, TrackedReader};
+use caramel_probe::pcm::{PcmEncoding, PcmFormat};
 
 use crate::remux::mkv_reader::{
     CueEntry, MAX_SPARSE_READ_BYTES, MkvCodec, MkvFrame, MkvTrack, charge_window_frame,
@@ -24,6 +25,10 @@ const MAX_MOOV_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SAMPLES_PER_TRACK: usize = 6_000_000;
 /// Most samples all the tracks of one file may declare together.
 const MAX_SAMPLES_PER_FILE: usize = 2 * MAX_SAMPLES_PER_TRACK;
+
+/// Moments of sound put together in one [`Sample`] of an uncompressed track, whose own samples
+/// are a single moment each (48,000 a second).
+const PCM_BLOCK_FRAMES: u32 = 4096;
 
 /// One media sample, in decode order.
 #[derive(Debug, Clone, Copy)]
@@ -46,19 +51,38 @@ struct TrackSamples {
     media_time: i64,
     /// Nanoseconds added before the first sample (leading empty edit).
     delay_ns: u64,
+    /// Lossless sound that is always decoded (ALAC, PCM): its place is kept to the sample.
+    lossless_sound: bool,
     samples: Vec<Sample>,
 }
 
 impl TrackSamples {
+    /// Nanoseconds of `ticks`, below 0 for what an edit list cuts from the start.
+    fn ticks_to_signed_ns(&self, ticks: i64) -> i128 {
+        let scaled = i128::from(ticks) * 1_000_000_000;
+        let timescale = i128::from(self.timescale.max(1));
+        let ns = if self.lossless_sound {
+            // Rounded up: turned back into samples (rounded down), it gives the same one.
+            -(-scaled).div_euclid(timescale)
+        } else {
+            scaled / timescale
+        };
+        ns + i128::from(self.delay_ns)
+    }
+
     fn ticks_to_ns(&self, ticks: i64) -> u64 {
-        let ns = i128::from(ticks) * 1_000_000_000 / i128::from(self.timescale.max(1));
-        let ns = ns + i128::from(self.delay_ns);
-        u64::try_from(ns.max(0)).unwrap_or(u64::MAX)
+        u64::try_from(self.ticks_to_signed_ns(ticks).max(0)).unwrap_or(u64::MAX)
+    }
+
+    fn pts_ticks(&self, s: &Sample) -> i64 {
+        i64::try_from(s.dts)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(s.cto))
+            .saturating_sub(self.media_time)
     }
 
     fn pts_ns(&self, s: &Sample) -> u64 {
-        let ticks = i64::try_from(s.dts).unwrap_or(i64::MAX) + i64::from(s.cto) - self.media_time;
-        self.ticks_to_ns(ticks)
+        self.ticks_to_ns(self.pts_ticks(s))
     }
 
     fn pts_ms(&self, s: &Sample) -> u64 {
@@ -418,9 +442,19 @@ fn video_range(track: &TrackSamples, start_ms: u64, end_ms: u64) -> (usize, usiz
 
 /// Presentation-time range of a non-video track.
 fn timed_range(track: &TrackSamples, start_ms: u64, end_ms: u64) -> (usize, usize) {
-    let from = track
-        .samples
-        .partition_point(|s| track.pts_ms(s) < start_ms);
+    let from = if track.lossless_sound {
+        // With the block under way at `start_ms`: one can last longer (4096 samples at 8 kHz)
+        // than what is read ahead of a segment. Blocks an edit list cuts whole are left out.
+        let start_ns = i128::from(start_ms) * 1_000_000;
+        track
+            .samples
+            .partition_point(|s| track.ticks_to_signed_ns(track.pts_ticks(s)) <= start_ns)
+            .saturating_sub(1)
+    } else {
+        track
+            .samples
+            .partition_point(|s| track.pts_ms(s) < start_ms)
+    };
     let to = if end_ms == u64::MAX {
         track.samples.len()
     } else {
@@ -649,8 +683,18 @@ fn parse_trak(
         quarter_turns,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);
+    let pcm = (kind == TrackKind::Audio)
+        .then(|| PcmFormat::from_sample_entry(&entry.0, entry.1))
+        .flatten();
+    if let Some(format) = &pcm {
+        describe_pcm(format, timescale, &mut track);
+    }
 
-    let samples = parse_sample_table(stbl).ok_or_else(|| bad("sample table"))?;
+    let samples = pcm
+        .and_then(|format| parse_pcm_sample_table(stbl, format.frame_bytes()))
+        .unwrap_or_else(|| parse_sample_table(stbl))
+        .ok_or_else(|| bad("sample table"))?;
+    let lossless_sound = track.codec == MkvCodec::Alac || track.codec.is_pcm();
     let (media_time, delay_ticks_movie) = child(trak, b"edts")
         .and_then(|e| child(e, b"elst"))
         .and_then(parse_elst)
@@ -676,6 +720,7 @@ fn parse_trak(
             timescale,
             media_time,
             delay_ns,
+            lossless_sound,
             samples,
         },
     )))
@@ -749,8 +794,13 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 track.codec_private = cfg.to_vec();
             }
         }
+        b"apco" | b"apcs" | b"apcn" | b"apch" | b"ap4h" | b"ap4x" => {
+            track.width = be16(body, 24).map(u32::from);
+            track.height = be16(body, 26).map(u32::from);
+            track.codec = MkvCodec::ProRes;
+        }
         b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" | b"fLaC"
-        | b"Opus" | b".mp3" => {
+        | b"Opus" | b".mp3" | b"alac" => {
             let version = be16(body, 8).unwrap_or(0);
             track.channels = be16(body, 16);
             track.bit_depth = be16(body, 18);
@@ -779,6 +829,22 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 }
                 b".mp3" => {
                     track.codec = MkvCodec::Mp3;
+                }
+                b"alac" => {
+                    // The box has the name of the entry, and QuickTime puts it one box deeper.
+                    let Some(cookie) = child(children, b"alac")
+                        .or_else(|| child(child(children, b"wave")?, b"alac"))
+                        .and_then(|b| b.get(4..))
+                        .filter(|cookie| cookie.len() >= 24)
+                    else {
+                        return;
+                    };
+                    track.codec = MkvCodec::Alac;
+                    // `ALACSpecificConfig`: the entry's own 16-bit rate cannot say 96 kHz.
+                    track.bit_depth = Some(u16::from(cookie[5]));
+                    track.channels = Some(u16::from(cookie[9]));
+                    track.sample_rate = be32(cookie, 20).filter(|r| *r > 0);
+                    track.codec_private = cookie.to_vec();
                 }
                 b"fLaC" => {
                     track.codec = MkvCodec::Flac;
@@ -816,6 +882,25 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
         }
         _ => {}
     }
+}
+
+/// Fills `track` in for uncompressed sound.
+fn describe_pcm(format: &PcmFormat, timescale: u32, track: &mut MkvTrack) {
+    track.codec = match (format.encoding, format.little_endian) {
+        (PcmEncoding::SignedInt, _) if format.bits == 8 => MkvCodec::PcmS8,
+        (PcmEncoding::SignedInt, true) => MkvCodec::PcmIntLe,
+        (PcmEncoding::SignedInt, false) => MkvCodec::PcmIntBe,
+        (PcmEncoding::UnsignedInt, _) => MkvCodec::PcmIntLe,
+        (PcmEncoding::Float, true) => MkvCodec::PcmFloatLe,
+        (PcmEncoding::Float, false) => MkvCodec::PcmFloatBe,
+        (PcmEncoding::ALaw, _) => MkvCodec::PcmALaw,
+        (PcmEncoding::MuLaw, _) => MkvCodec::PcmMuLaw,
+    };
+    track.bit_depth = Some(format.bits);
+    track.channels = Some(format.channels);
+    // A tick is one moment of sound, when the entry does not give the rate.
+    track.sample_rate = Some(format.sample_rate.unwrap_or(timescale));
+    track.codec_private.clone_from(&format.channel_order);
 }
 
 /// Extracts `(objectTypeIndication, Option<DecoderSpecificInfo>)` from an `esds` body.
@@ -896,6 +981,101 @@ fn parse_elst(b: &[u8]) -> Option<(i64, u64)> {
     Some((0, delay))
 }
 
+/// Where each chunk of a track of `n` samples starts, and how many samples it holds; an item is
+/// `None` where the table is cut. Read as it is asked for: the count in a file may be a lie, and
+/// uncompressed sound has far more samples than any other track.
+fn chunk_runs(stbl: &[u8], n: usize) -> Option<impl Iterator<Item = Option<(u64, u32)>> + use<'_>> {
+    // Chunk offsets.
+    let (offsets, wide) = match child(stbl, b"stco") {
+        Some(stco) => (stco, false),
+        None => (child(stbl, b"co64")?, true),
+    };
+    let count = (be32(offsets, 4)? as usize).min(n.max(1).saturating_mul(2));
+    let offset_of = move |i: usize| {
+        if wide {
+            be64(offsets, 8 + i * 8)
+        } else {
+            be32(offsets, 8 + i * 4).map(u64::from)
+        }
+    };
+
+    // Sample-to-chunk runs: (first_chunk (1-based), samples_per_chunk).
+    let stsc = child(stbl, b"stsc")?;
+    let runs: Vec<(u32, u32)> = (0..be32(stsc, 4)? as usize)
+        .map(|i| Some((be32(stsc, 8 + i * 12)?, be32(stsc, 12 + i * 12)?)))
+        .collect::<Option<_>>()?;
+
+    // The format wants the runs in ascending chunk order; that lets one cursor follow the
+    // chunks instead of a search through every run for each chunk.
+    if !runs.is_sorted_by(|a, b| a.0 < b.0) {
+        return None;
+    }
+
+    let mut run = 0usize;
+    Some((0..count).zip(1u32..).map(move |(i, chunk_no)| {
+        while runs
+            .get(run + 1)
+            .is_some_and(|(first, _)| *first <= chunk_no)
+        {
+            run += 1;
+        }
+        let per_chunk = runs
+            .get(run)
+            .filter(|(first, _)| *first <= chunk_no)
+            .map_or(0, |(_, spc)| *spc);
+        Some((offset_of(i)?, per_chunk))
+    }))
+}
+
+/// The sample table of an uncompressed track whose samples are one moment of sound each, as
+/// QuickTime writes them: 48,000 a second, put together here in blocks of
+/// [`PCM_BLOCK_FRAMES`]. The outer `None`: the samples are longer, [`parse_sample_table`]
+/// reads them. The inner one: a broken table.
+fn parse_pcm_sample_table(stbl: &[u8], frame_bytes: u32) -> Option<Option<Vec<Sample>>> {
+    let one_tick_each = child(stbl, b"stts")
+        .and_then(|stts| be32(stts, 12))
+        .is_some_and(|delta| delta == 1);
+    // The size `stsz` gives is not looked at: QuickTime files say 1 for any uncompressed sound.
+    let frames = child(stbl, b"stsz").and_then(|stsz| be32(stsz, 8));
+    let (true, Some(frames)) = (one_tick_each, frames) else {
+        return None;
+    };
+    Some(pcm_blocks(stbl, frames, frame_bytes))
+}
+
+fn pcm_blocks(stbl: &[u8], frames: u32, frame_bytes: u32) -> Option<Vec<Sample>> {
+    // Every chunk with sound makes a block or more: a file with too many is refused before any
+    // is kept.
+    let chunks = child(stbl, b"stco").or_else(|| child(stbl, b"co64"))?;
+    if be32(chunks, 4)? as usize > MAX_SAMPLES_PER_TRACK {
+        return None;
+    }
+    let mut samples = Vec::new();
+    let mut done = 0u32;
+    for chunk in chunk_runs(stbl, frames as usize)? {
+        let (mut offset, per_chunk) = chunk?;
+        let mut left = per_chunk.min(frames - done);
+        while left > 0 {
+            if samples.len() >= MAX_SAMPLES_PER_TRACK {
+                return None;
+            }
+            let block = left.min(PCM_BLOCK_FRAMES);
+            let size = block.checked_mul(frame_bytes)?;
+            samples.push(Sample {
+                offset,
+                size,
+                dts: u64::from(done),
+                cto: 0,
+                sync: true,
+            });
+            offset = offset.saturating_add(u64::from(size));
+            done += block;
+            left -= block;
+        }
+    }
+    (done == frames).then_some(samples)
+}
+
 fn parse_sample_table(stbl: &[u8]) -> Option<Vec<Sample>> {
     // Sample sizes.
     let sizes: Vec<u32> = if let Some(stsz) = child(stbl, b"stsz") {
@@ -931,63 +1111,21 @@ fn parse_sample_table(stbl: &[u8]) -> Option<Vec<Sample>> {
     };
     let n = sizes.len();
 
-    // Chunk offsets.
-    let chunks: Vec<u64> = if let Some(stco) = child(stbl, b"stco") {
-        let count = be32(stco, 4)? as usize;
-        (0..count.min(n.max(1) * 2))
-            .map(|i| be32(stco, 8 + i * 4).map(u64::from))
-            .collect::<Option<_>>()?
-    } else {
-        let co64 = child(stbl, b"co64")?;
-        let count = be32(co64, 4)? as usize;
-        (0..count.min(n.max(1) * 2))
-            .map(|i| be64(co64, 8 + i * 8))
-            .collect::<Option<_>>()?
-    };
-
-    // Sample-to-chunk runs: (first_chunk (1-based), samples_per_chunk).
-    let stsc = child(stbl, b"stsc")?;
-    let runs: Vec<(u32, u32)> = (0..be32(stsc, 4)? as usize)
-        .map(|i| Some((be32(stsc, 8 + i * 12)?, be32(stsc, 12 + i * 12)?)))
-        .collect::<Option<_>>()?;
-
-    // The format wants the runs in ascending chunk order; that lets one cursor follow the
-    // chunks instead of a search through every run for each chunk.
-    if !runs.is_sorted_by(|a, b| a.0 < b.0) {
-        return None;
-    }
-
     let mut samples = Vec::with_capacity(n);
-    let mut sample = 0usize;
-    let mut run = 0usize;
-    for (ci, chunk_offset) in chunks.iter().enumerate() {
-        let chunk_no = ci as u32 + 1;
-        while runs
-            .get(run + 1)
-            .is_some_and(|(first, _)| *first <= chunk_no)
-        {
-            run += 1;
-        }
-        let per_chunk = runs
-            .get(run)
-            .filter(|(first, _)| *first <= chunk_no)
-            .map_or(0, |(_, spc)| *spc as usize);
-        let mut offset = *chunk_offset;
-        for _ in 0..per_chunk {
-            if sample >= n {
-                break;
-            }
+    for chunk in chunk_runs(stbl, n)? {
+        let (mut offset, per_chunk) = chunk?;
+        let from = samples.len();
+        for &size in sizes[from..].iter().take(per_chunk as usize) {
             samples.push(Sample {
                 offset,
-                size: sizes[sample],
+                size,
                 dts: 0,
                 cto: 0,
                 sync: true,
             });
-            offset = offset.saturating_add(u64::from(sizes[sample]));
-            sample += 1;
+            offset = offset.saturating_add(u64::from(size));
         }
-        if sample >= n {
+        if samples.len() >= n {
             break;
         }
     }
@@ -1108,6 +1246,7 @@ pub fn read_subtitle_samples(
         timescale,
         media_time,
         delay_ns: delay_movie.saturating_mul(1_000_000_000) / u64::from(movie_timescale),
+        lossless_sound: false,
         samples,
     };
 
@@ -1224,6 +1363,46 @@ mod sample_table_tests {
         assert_eq!(
             samples.last().map(|s| s.offset),
             Some(u64::from(count) * 1000)
+        );
+    }
+
+    #[test]
+    fn uncompressed_sound_is_read_in_blocks() {
+        // `sample_table` gives every chunk 1000 bytes: chunks 1 and 2 hold 5,000 moments of 4
+        // bytes, chunk 3 the last 10.
+        let stbl = sample_table(10_010, 3, &[(1, 5_000)]);
+        let blocks = parse_pcm_sample_table(&stbl, 4)
+            .expect("one tick for each sample")
+            .expect("table");
+        let read: Vec<_> = blocks.iter().map(|s| (s.dts, s.offset, s.size)).collect();
+        assert_eq!(
+            read,
+            [
+                (0, 1_000, 16_384),
+                (4_096, 17_384, 3_616),
+                (5_000, 2_000, 16_384),
+                (9_096, 18_384, 3_616),
+                (10_000, 3_000, 40),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_uncompressed_track_declared_huge_is_bounded() {
+        // Four billion moments in one chunk: more blocks than memory should hold.
+        let stbl = sample_table(u32::MAX, 1, &[(1, u32::MAX)]);
+        let blocks = parse_pcm_sample_table(&stbl, 512)
+            .expect("one tick for each sample")
+            .expect("a million blocks");
+        assert!(blocks.len() <= 1 << 20);
+        // Chunks that do not hold what is declared, and a block over 4 GiB.
+        assert_eq!(
+            parse_pcm_sample_table(&sample_table(100, 2, &[(1, 10)]), 4).map(|t| t.is_none()),
+            Some(true)
+        );
+        assert_eq!(
+            parse_pcm_sample_table(&stbl, u32::MAX).map(|t| t.is_none()),
+            Some(true)
         );
     }
 }

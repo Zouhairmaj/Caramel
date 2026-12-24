@@ -144,6 +144,11 @@ pub enum MkvCodec {
     /// MPEG-2 / MPEG-1 video (`V_MPEG2`, `V_MPEG1`, DVD rips): no browser plays it, so it is
     /// only ever transcoded to H.264.
     Mpeg2,
+    /// VP8 (`V_VP8`, old WebM): browsers play it but not from fMP4, so it is transcoded to H.264
+    /// when the remux has to serve it (another audio track, `CAR-388`).
+    Vp8,
+    /// Apple ProRes (`apcn`… / `V_PRORES`): no browser but Safari plays it, only ever transcoded.
+    ProRes,
     Aac,
     Ac3,
     Eac3,
@@ -155,6 +160,8 @@ pub enum MkvCodec {
     Opus,
     /// FLAC lossless audio (`A_FLAC` / `fLaC`) — decoded in pure Rust for Night Mode.
     Flac,
+    /// Apple Lossless (`alac` / `A_ALAC`): always converted (`CAR-388`).
+    Alac,
     /// MPEG-1/2 Audio Layer 3 (`A_MPEG/L3` / `.mp3` / `mp4a`) — decoded in pure Rust for Night Mode.
     Mp3,
     /// MPEG-1/2 Audio Layer II (the sound of most DVB TV recordings, `CAR-104`): no browser
@@ -165,11 +172,22 @@ pub enum MkvCodec {
     /// Ogg Vorbis (`A_VORBIS`) — decoded in pure Rust for Night Mode.
     Vorbis,
     /// Uncompressed little-endian integer PCM (`A_PCM/INT/LIT`) — decoded in pure Rust for Night Mode.
+    ///
+    /// For every PCM kind, `codec_private` is empty or holds the channel order of a QuickTime
+    /// `chan` box ([`caramel_probe::pcm::PcmFormat::channel_order`]). 8 bits are unsigned here.
     PcmIntLe,
     /// Uncompressed big-endian integer PCM (`A_PCM/INT/BIG`) — decoded in pure Rust for Night Mode.
     PcmIntBe,
     /// Uncompressed IEEE 754 floating-point PCM (`A_PCM/FLOAT/IEEE`) — decoded in pure Rust for Night Mode.
     PcmFloatLe,
+    /// Big-endian floating-point PCM (`fl32` / `fl64` in QuickTime files).
+    PcmFloatBe,
+    /// Signed 8-bit PCM (`sowt` / `twos` in QuickTime files).
+    PcmS8,
+    /// G.711 A-law (`alaw`).
+    PcmALaw,
+    /// G.711 µ-law (`ulaw`).
+    PcmMuLaw,
     Other(String),
 }
 
@@ -182,6 +200,8 @@ impl MkvCodec {
             "V_AV1" => Self::Av1,
             "V_VP9" => Self::Vp9,
             "V_MPEG2" | "V_MPEG1" => Self::Mpeg2,
+            "V_VP8" => Self::Vp8,
+            "V_PRORES" => Self::ProRes,
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
@@ -189,6 +209,7 @@ impl MkvCodec {
             "A_TRUEHD" => Self::TrueHd,
             "A_OPUS" => Self::Opus,
             "A_FLAC" => Self::Flac,
+            "A_ALAC" => Self::Alac,
             "A_MPEG/L1" => Self::Mp1,
             "A_MPEG/L2" => Self::Mp2,
             "A_MPEG/L3" => Self::Mp3,
@@ -230,15 +251,27 @@ impl MkvCodec {
                 | Self::Flac
                 | Self::Vorbis
                 | Self::Opus
-                | Self::PcmIntLe
+                | Self::Alac
+        ) || self.is_pcm()
+    }
+
+    /// Returns `true` for uncompressed sound of any kind.
+    pub fn is_pcm(&self) -> bool {
+        matches!(
+            self,
+            Self::PcmIntLe
                 | Self::PcmIntBe
                 | Self::PcmFloatLe
+                | Self::PcmFloatBe
+                | Self::PcmS8
+                | Self::PcmALaw
+                | Self::PcmMuLaw
         )
     }
 
     /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
-    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis, PCM, Opus). DTS and TrueHD are decodable
-    /// too ([`Self::needs_opus_conversion`]) but are only picked as a last resort, so turning
+    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, ALAC, MP3, Vorbis, PCM, Opus). DTS and TrueHD are
+    /// decodable too ([`Self::needs_opus_conversion`]) but are only picked as a last resort, so turning
     /// Night Mode on keeps a cheaper compatibility track when the file has one.
     pub fn is_night_mode_decodable(&self) -> bool {
         matches!(
@@ -250,10 +283,8 @@ impl MkvCodec {
                 | Self::Mp3
                 | Self::Vorbis
                 | Self::Opus
-                | Self::PcmIntLe
-                | Self::PcmIntBe
-                | Self::PcmFloatLe
-        )
+                | Self::Alac
+        ) || self.is_pcm()
     }
 }
 

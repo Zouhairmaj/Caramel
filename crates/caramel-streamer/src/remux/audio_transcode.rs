@@ -3,7 +3,8 @@
 //! - DTS (the 5.1 Core of DTS, DTS-HD MA and DTS:X) → Opus / AAC-LC / FLAC via `oxideav-dts`
 //! - Dolby TrueHD / TrueHD Atmos (its 5.1 presentation) → Opus / AAC-LC / FLAC via `truehd`
 //! - AAC (1..=8 ch LC / Main / HE-AAC v1/v2 / PCE) → Night Mode 2.0 / Opus / AAC-LC / FLAC via `rusty_aac`
-//! - FLAC, MP3, Vorbis, PCM → Night Mode 2.0 / Opus / AAC-LC / FLAC via `symphonia`
+//! - FLAC, ALAC, MP3, Vorbis, PCM (integers, floats, A-law, µ-law) → Night Mode 2.0 / Opus /
+//!   AAC-LC / FLAC via `symphonia`
 //! - Opus → Night Mode 2.0 / Opus / AAC-LC / FLAC via `opus-pure`
 //!
 //! Output encoders (100% pure Rust, zero FFmpeg, zero C/FFI):
@@ -33,9 +34,11 @@ use opus_pure::Application;
 use opus_pure::multistream::{OpusMSDecoder, OpusMSEncoder};
 use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_PCM_F32LE,
-    CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE,
-    CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
+    CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_PCM_ALAW,
+    CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
+    CODEC_ID_PCM_MULAW, CODEC_ID_PCM_S8, CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE,
+    CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE,
+    CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
 };
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::packet::PacketRef;
@@ -733,10 +736,12 @@ enum AudioDecoderBackend {
         decoder: Box<rusty_aac::AacDecoder>,
         asc: Vec<u8>,
     },
-    /// FLAC, MP3, Vorbis, PCM via `symphonia`.
+    /// FLAC, ALAC, MP3, Vorbis, PCM via `symphonia`.
     Symphonia {
         decoder: Box<dyn AudioDecoder>,
         planar_scratch: Vec<Vec<f32>>,
+        /// Where each channel of the WAV order is in the file, when it has its own order.
+        channel_order: Vec<u8>,
     },
     /// Opus via `opus-pure` multistream decoder.
     Opus {
@@ -792,9 +797,14 @@ impl AudioDecoderBackend {
             | MkvCodec::Mp2
             | MkvCodec::Mp3
             | MkvCodec::Vorbis
+            | MkvCodec::Alac
             | MkvCodec::PcmIntLe
             | MkvCodec::PcmIntBe
-            | MkvCodec::PcmFloatLe => {
+            | MkvCodec::PcmFloatLe
+            | MkvCodec::PcmFloatBe
+            | MkvCodec::PcmS8
+            | MkvCodec::PcmALaw
+            | MkvCodec::PcmMuLaw => {
                 let params = build_symphonia_params(source)?;
                 let decoder = symphonia::default::get_codecs()
                     .make_audio_decoder(&params, &AudioDecoderOptions::default())
@@ -807,6 +817,11 @@ impl AudioDecoderBackend {
                 Ok(Self::Symphonia {
                     decoder,
                     planar_scratch: Vec::new(),
+                    channel_order: if source.codec.is_pcm() {
+                        source.codec_private.clone()
+                    } else {
+                        Vec::new()
+                    },
                 })
             }
             _ => Err(CaramelError::Validation(format!(
@@ -853,6 +868,7 @@ impl AudioDecoderBackend {
             Self::Symphonia {
                 decoder,
                 planar_scratch,
+                channel_order,
             } => {
                 let pkt =
                     PacketRef::new(0, SymphoniaTimestamp::ZERO, SymphoniaDuration::ZERO, data);
@@ -869,6 +885,12 @@ impl AudioDecoderBackend {
                 let spec = decoded.spec().clone();
                 let sr = spec.rate();
                 decoded.copy_to_vecs_planar::<f32>(planar_scratch);
+                if channel_order.len() == planar_scratch.len() {
+                    *planar_scratch = channel_order
+                        .iter()
+                        .map(|&i| planar_scratch.get(usize::from(i)).cloned())
+                        .collect::<Option<_>>()?;
+                }
                 let (chans, layout) = normalize_symphonia_channels(planar_scratch, spec.channels());
                 Some((chans, layout, sr))
             }
@@ -1086,7 +1108,7 @@ fn truehd_wav_order(labels: &[truehd::structs::channel::ChannelLabel]) -> Option
     Some((order, acmod))
 }
 
-/// Builds Symphonia [`AudioCodecParameters`] for FLAC, MP3, Vorbis, or PCM.
+/// Builds Symphonia [`AudioCodecParameters`] for FLAC, ALAC, MP3, Vorbis, or PCM.
 fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCodecParameters> {
     let mut params = AudioCodecParameters::new();
     let sr = if source.sample_rate > 0 {
@@ -1109,6 +1131,14 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
             if source.sample_rate > 0 {
                 params.with_sample_rate(source.sample_rate);
             }
+        }
+        MkvCodec::Alac => {
+            let cookie = alac_cookie(&source.codec_private).ok_or_else(|| {
+                CaramelError::Validation("ALAC track has no readable configuration".into())
+            })?;
+            params
+                .for_codec(CODEC_ID_ALAC)
+                .with_extra_data(cookie.into());
         }
         MkvCodec::Mp3 => {
             params.for_codec(CODEC_ID_MP3).with_sample_rate(sr);
@@ -1167,9 +1197,18 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
                 .with_sample_rate(sr)
                 .with_channels(symphonia_channels_for_count(channels));
         }
-        MkvCodec::PcmFloatLe => {
-            let codec_id = match source.bit_depth.unwrap_or(32) {
-                64 => CODEC_ID_PCM_F64LE,
+        MkvCodec::PcmFloatLe
+        | MkvCodec::PcmFloatBe
+        | MkvCodec::PcmS8
+        | MkvCodec::PcmALaw
+        | MkvCodec::PcmMuLaw => {
+            let codec_id = match (&source.codec, source.bit_depth) {
+                (MkvCodec::PcmS8, _) => CODEC_ID_PCM_S8,
+                (MkvCodec::PcmALaw, _) => CODEC_ID_PCM_ALAW,
+                (MkvCodec::PcmMuLaw, _) => CODEC_ID_PCM_MULAW,
+                (MkvCodec::PcmFloatBe, Some(64)) => CODEC_ID_PCM_F64BE,
+                (MkvCodec::PcmFloatBe, _) => CODEC_ID_PCM_F32BE,
+                (_, Some(64)) => CODEC_ID_PCM_F64LE,
                 _ => CODEC_ID_PCM_F32LE,
             };
             params
@@ -1186,6 +1225,16 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
     }
 
     Ok(params)
+}
+
+/// The `ALACSpecificConfig` at the start of `codec_private` (24 bytes), with the channel layout
+/// that may follow it (24 more), as `symphonia` wants it.
+fn alac_cookie(codec_private: &[u8]) -> Option<&[u8]> {
+    const CONFIG_LEN: usize = 24;
+    if codec_private.get(CONFIG_LEN + 4..CONFIG_LEN + 8) == Some(b"chan") {
+        return codec_private.get(..2 * CONFIG_LEN);
+    }
+    codec_private.get(..CONFIG_LEN)
 }
 
 /// Extracts the raw 34-byte FLAC `STREAMINFO` body from MKV `CodecPrivate` (`fLaC` + metadata
@@ -1343,6 +1392,15 @@ fn normalize_symphonia_channels(
         ),
         // 6.1 WAVE order: L R C LFE BC SL SR, spread to 7.1 (CAR-278).
         7 => upmix_6_1(planes.to_vec()),
+        // ALAC's 7.1 has a pair between the centre and the sides of the screen, where films
+        // have a back pair: L R C LFE Lc Rc Ls Rs.
+        8 if matches!(
+            channels,
+            Channels::Positioned(pos) if pos.contains(Position::FRONT_LEFT_CENTER)
+        ) =>
+        {
+            fold_front_centre_pair(planes)
+        }
         // 7.1 WAVE order: L R C LFE BL BR SL SR, kept as is ([`fit_to_output`] folds it).
         8 => (
             planes[..8].to_vec(),
@@ -1359,6 +1417,28 @@ fn normalize_symphonia_channels(
             },
         ),
     }
+}
+
+/// Brings a front-wide 7.1 (`L R C LFE Lc Rc Ls Rs`) to 5.1: `Lc` and `Rc` play halfway between
+/// the centre and their side, at -3 dB in both so their power is kept.
+fn fold_front_centre_pair(planes: &[Vec<f32>]) -> (Vec<Vec<f32>>, SourceLayout) {
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut chans = planes[..4].to_vec();
+    for (pair, side) in [(4, 0), (5, 1)] {
+        for target in [side, 2] {
+            for (out, &sample) in chans[target].iter_mut().zip(&planes[pair]) {
+                *out += K * sample;
+            }
+        }
+    }
+    chans.extend_from_slice(&planes[6..8]);
+    (
+        chans,
+        SourceLayout {
+            acmod: 7,
+            lfeon: true,
+        },
+    )
 }
 
 /// `rusty_aac`, like FFmpeg, gives AAC 6.1 (`channelConfiguration` 11, and the usual 6.1
@@ -1635,10 +1715,14 @@ pub fn transcode_segment_with_codec(
     // a frame on the source's grid (see [`AudioSourceConfig::timeline_origin_ns`]).
     let mut rounding: Vec<i64> = Vec::new();
     let mut grid_unit = 0u64;
-    let flac_block = if source.codec == MkvCodec::Flac {
-        flac_block_samples(&source.codec_private)
-    } else {
-        0
+    let lossless_block = match source.codec {
+        MkvCodec::Flac => flac_block_samples(&source.codec_private),
+        // `frameLength`, the first field of the configuration.
+        MkvCodec::Alac => source
+            .codec_private
+            .first_chunk()
+            .map_or(0, |b| u64::from(u32::from_be_bytes(*b))),
+        _ => 0,
     };
     for frame in frames {
         let Some((chans, src_layout, frame_sr)) = decoder.decode_packet(&frame.data) else {
@@ -1692,9 +1776,9 @@ pub fn transcode_segment_with_codec(
             };
             40 * u64::from(active_sr) / base
         } else {
-            // The longest: the last frame of a file is often shorter than the others. In FLAC,
-            // whose frames are long, it can be the only one read.
-            grid_unit.max(frame_samples).max(flac_block)
+            // The longest: the last frame of a file is often shorter than the others. In FLAC
+            // and ALAC, whose frames are long, it can be the only one read.
+            grid_unit.max(frame_samples).max(lossless_block)
         };
         if night_mode && layout.channels == 2 {
             push_night_mode_stereo(&mut raw_pcm, &chans, src_layout);

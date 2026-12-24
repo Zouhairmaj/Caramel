@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.1
-tickets: [CAR-196, CAR-103]
+tickets: [CAR-196, CAR-103, CAR-388]
 docs: 
 depends_on: [fmp4-hls-writer, per-account-preferences]
 related: [languages-per-series]
@@ -38,11 +38,11 @@ Not compared yet.
 
 ## Limits
 
-A WebM with VP8 video plays its first audio track only: HLS does not carry VP8.
+HLS does not carry VP8 or ProRes: picking another audio track of such a file also converts its video to H.264, with the size and speed limits of the [fallback conversion](../playback/fallback-video-conversion.md). On an ARM NAS, a VP8 video above 1080p keeps its first track.
 
 ## Verified
 
-Automated tests only: `web/src/lib/viewModel.test.ts` (the address asked for each track of an MKV, MP4, TS and WebM), unit tests in `crates/caramel-server/src/dto.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: `web/src/lib/viewModel.test.ts` (the address asked for each track of an MKV, MP4, TS and WebM), unit tests in `crates/caramel-server/src/dto.rs`. The second track of a VP8 WebM was also played in Chromium 159 against a local server, and its sound told from the first one (2026-12-24). Not tried on a real device as part of this catalog.
 
 ## Links
 

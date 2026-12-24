@@ -203,6 +203,8 @@ pub const DTS_CORE_QUERY: &str = "?dts_core=1";
 
 /// Default target HLS segment duration in seconds (aligned to MKV Cue keyframe boundaries).
 pub const DEFAULT_TARGET_SEGMENT_DURATION_SECS: f64 = 4.0;
+/// Longest segment aimed for when every frame of the source is a key frame (ProRes).
+const ALL_INTRA_SEGMENT_MS: u64 = 2_000;
 
 /// MIME type for HLS playlists (`.m3u8`).
 pub const MIME_HLS_PLAYLIST: &str = "application/vnd.apple.mpegurl";
@@ -354,6 +356,8 @@ pub struct HlsSession {
     supports_night_mode: bool,
     /// Set when the video is transcoded to H.264 on the fly.
     video_transcoder: Option<VideoTranscoder>,
+    /// The video to transcode only has key frames (ProRes).
+    source_all_intra: bool,
     /// Segment work shared by repeated requests, and the last finished segments.
     segment_jobs: SegmentJobs,
     /// How long the last segments took to prepare, for the Active Streams page (`CAR-114`).
@@ -504,6 +508,7 @@ impl HlsSession {
         let mut tracks = Vec::new();
         let mut next_track_id = 1u32;
         let mut video_transcoder = None;
+        let mut source_all_intra = false;
 
         if let Some(target) = video_transcode {
             let video = index.transcodable_video_track().ok_or_else(|| {
@@ -521,11 +526,17 @@ impl HlsSession {
                 &mut reader,
                 probe_offset,
                 probe_start_ms,
-                probe_start_ms.saturating_add(5_000),
+                // Five seconds of 4K ProRes would be 700 MB, and its first frame is enough.
+                probe_start_ms.saturating_add(if video.codec == MkvCodec::ProRes {
+                    250
+                } else {
+                    5_000
+                }),
                 &[video.track_number],
             )?;
             let transcoder = VideoTranscoder::new(video, &first_packets, target)?;
             let (width, height) = transcoder.output_size();
+            source_all_intra = video.codec == MkvCodec::ProRes;
             let mut output = video.clone();
             output.codec = MkvCodec::H264;
             output.codec_private = transcoder.avcc().to_vec();
@@ -578,7 +589,12 @@ impl HlsSession {
             ));
         }
 
-        let target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
+        let mut target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
+        if source_all_intra {
+            // Every ProRes frame is a key frame and weighs megabytes: short segments keep the
+            // memory one takes, and the wait for the first one, down.
+            target_ms = target_ms.min(ALL_INTRA_SEGMENT_MS);
+        }
         let segments = build_segment_table(
             index.cues(),
             index.first_cluster_offset(),
@@ -658,7 +674,11 @@ impl HlsSession {
                         (audio.sample_rate, audio.channels)
                     };
                     // Vorbis and Opus packets do not all last the same time: no grid to snap to.
-                    let on_frame_grid = !matches!(audio.codec, MkvCodec::Vorbis | MkvCodec::Opus);
+                    // An MP4 file gives the exact place of ALAC and PCM sound: no need for one.
+                    let exact = matches!(index, SourceIndex::Mp4(_))
+                        && (audio.codec == MkvCodec::Alac || audio.codec.is_pcm());
+                    let on_frame_grid =
+                        !exact && !matches!(audio.codec, MkvCodec::Vorbis | MkvCodec::Opus);
                     let timeline_origin_ns = if on_frame_grid {
                         probe_first_frame_pts(path, &index, &segments, audio)
                     } else {
@@ -749,6 +769,7 @@ impl HlsSession {
             dts_core_track,
             supports_night_mode,
             video_transcoder,
+            source_all_intra,
             segment_jobs: SegmentJobs::default(),
             preparations: std::sync::Mutex::default(),
         })
@@ -1108,12 +1129,13 @@ impl HlsSession {
 
         if let (Some(transcoder), Some(track)) = (&self.video_transcoder, video_transcode_track) {
             // Read a little past the end: open-GOP pictures shown at the end of this segment
-            // come after the next key frame in decode order.
+            // come after the next key frame in decode order (not in ProRes: all key frames).
+            let past_end_ms = if self.source_all_intra { 0 } else { 2_000 };
             let source = self.index.read_frames(
                 &mut reader,
                 seg.cluster_offset,
                 seg.start_ms,
-                read_end_ms.saturating_add(2_000),
+                read_end_ms.saturating_add(past_end_ms),
                 &[track],
             )?;
             let end_ns = if is_last {

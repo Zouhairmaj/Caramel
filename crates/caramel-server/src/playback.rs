@@ -30,14 +30,14 @@ pub fn is_universal_video_codec(codec: &str) -> bool {
 }
 
 /// Returns `true` if the server can decode `codec` (canonical probe name) and encode it again as
-/// 8-bit H.264 for a player that cannot decode it (`CAR-18`): H.264 (10-bit), HEVC, AV1, VP9 and
-/// MPEG-2 (DVD). MPEG-4 Part 2 (DivX/Xvid), VC-1 and VP8 cannot be decoded yet.
+/// 8-bit H.264 for a player that cannot decode it (`CAR-18`): H.264 (10-bit), HEVC, AV1, VP9,
+/// VP8, ProRes and MPEG-2 (DVD). MPEG-4 Part 2 (DivX/Xvid) and VC-1 cannot be decoded yet.
 #[must_use]
 pub fn is_transcodable_video_codec(codec: &str) -> bool {
     is_hls_video_codec(codec)
         || matches!(
             codec.to_ascii_lowercase().as_str(),
-            "mpeg2video" | "mpeg2" | "mpeg1video"
+            "mpeg2video" | "mpeg2" | "mpeg1video" | "vp8" | "prores"
         )
 }
 
@@ -69,12 +69,14 @@ pub fn transcode_video_track<'a>(
 }
 
 /// Whether the streamer can read `track` out of `file` to convert it (`?video=h264`): any
-/// decodable track of a Matroska, WebM or MPEG-TS file, and of an MP4 file except MPEG-2 (the MP4 reader
-/// does not know it). Used by the web media DTO and by the Jellyfin `PlaybackInfo` alike.
+/// decodable track of a Matroska, WebM or MPEG-TS file, and of an MP4 file except MPEG-2 and VP8
+/// (the MP4 reader does not know them). Used by the web media DTO and by the Jellyfin
+/// `PlaybackInfo` alike.
 #[must_use]
 pub fn transcode_container_supports(file: &MediaFile, track: &MediaTrack) -> bool {
     let mkv = is_hls_container(file) || is_transport_stream(file) || is_webm_container(file);
-    mkv || (is_mp4_container(file) && is_hls_video_codec(&track.codec))
+    mkv || (is_mp4_container(file)
+        && (is_hls_video_codec(&track.codec) || track.codec.eq_ignore_ascii_case("prores")))
 }
 
 /// Why this server must not transcode `track`, in words for the player; `None` when it may.
@@ -128,10 +130,32 @@ pub fn is_converted_audio_codec(codec: &str) -> bool {
     let c = codec.trim().to_ascii_lowercase();
     is_dts_audio_codec(&c)
         || is_truehd_audio_codec(&c)
+        || is_pcm_audio_codec(&c)
         || matches!(
             c.as_str(),
-            "flac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus" | "pcm"
+            "flac" | "alac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus"
         )
+}
+
+/// Returns `true` for uncompressed sound the remux decodes: `pcm` (Matroska) or the exact name
+/// of the samples (`pcm_s24be`, QuickTime and MP4). Blu-ray LPCM, which only the MPEG-TS reader
+/// knows, is not one.
+#[must_use]
+pub fn is_pcm_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    c == "pcm" || (c.starts_with("pcm_") && c != "pcm_bluray")
+}
+
+/// Returns `true` for a sound that Chrome and Edge do not play from an MP4 or QuickTime file,
+/// Dolby and DTS aside (`CAR-388`, tried in Chromium 159): ALAC plays silent, without an error,
+/// and so does PCM in 64-bit floats, big-endian 32 bits or signed 8 bits. They play the other
+/// PCM kinds.
+#[must_use]
+pub fn browsers_need_conversion(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "alac" | "pcm_s8" | "pcm_s32be" | "pcm_f32be" | "pcm_f64be" | "pcm_f64le"
+    )
 }
 
 /// Returns `true` for a WebM file, which browsers play directly.
@@ -290,7 +314,7 @@ pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option
 
 /// Returns `true` if `codec` (canonical probe name) can be decoded in pure Rust by the
 /// Night Mode / Clear Dialogue pipeline (`CAR-89`): AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC,
-/// MP3, Vorbis, PCM, and Opus.
+/// ALAC, MP3, Vorbis, PCM, and Opus.
 #[must_use]
 pub fn is_night_mode_audio_codec(codec: &str) -> bool {
     let c = codec.trim().to_ascii_lowercase();
@@ -303,6 +327,7 @@ pub fn is_night_mode_audio_codec(codec: &str) -> bool {
             | "aac_latm"
             | "mp4a"
             | "flac"
+            | "alac"
             | "mp3"
             | "vorbis"
             | "opus"
@@ -352,7 +377,8 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 ///
 /// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
-/// themselves (MP3, Opus, FLAC), but less than audio the HLS remux also carries (AAC,
+/// themselves (MP3, Opus, FLAC, most PCM) or the remux converts it (ALAC), but less than
+/// audio the HLS remux also carries (AAC,
 /// AC-3, E-AC-3, DTS, TrueHD), which keeps its sound in a video conversion, in Jellyfin
 /// remuxes and on players without Opus. Sound the remux of a Matroska file only converts
 /// (FLAC, Opus…) counts as little.
@@ -383,6 +409,8 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                     } else {
                         u8::from(if mp4 {
                             is_direct_play_audio_codec(&track.codec)
+                                || track.codec.eq_ignore_ascii_case("alac")
+                                || is_pcm_audio_codec(&track.codec)
                         } else {
                             is_converted_audio_codec(&track.codec)
                         })
@@ -586,7 +614,7 @@ mod tests {
 
     #[test]
     fn a_sound_the_server_converts_beats_one_nobody_plays() {
-        for codec in ["flac", "opus", "vorbis", "mp3", "pcm"] {
+        for codec in ["flac", "alac", "opus", "vorbis", "mp3", "pcm", "pcm_s16le"] {
             let silent = file("/m/a.mkv");
             let converted = file("/m/b.mkv");
             let copied = file("/m/c.mkv");
@@ -822,6 +850,7 @@ mod tests {
             "opus",
             "pcm",
             "pcm_s16le",
+            "alac",
             "dts",
             "dca",
             "dtshd",

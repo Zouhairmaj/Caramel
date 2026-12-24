@@ -571,6 +571,74 @@ describe('audio track choice (CAR-196)', () => {
   });
 });
 
+describe('sounds and videos a browser half plays (CAR-388)', () => {
+  const HLS = '/api/v1/hls/x/master.m3u8';
+  const track = (id: string, streamIndex: number, codec: string, needsConversion?: boolean) => ({
+    id,
+    streamIndex,
+    codec,
+    language: 'EN',
+    languageCode: 'en',
+    channels: '2.0',
+    title: id,
+    directPlay: true,
+    needsConversion,
+  });
+  const file = (
+    videoCodec: string,
+    container: string,
+    audioTracks: unknown[],
+    urls: Record<string, string | undefined>,
+  ) =>
+    ({
+      specs: { videoCodec, container },
+      streamUrl: '/api/v1/stream/x',
+      audioTracks,
+      ...urls,
+    }) as unknown as MediaItem;
+  const options = { needsOpusAudio: false, playsVideoType: () => true, playsAlac: () => false };
+
+  it('converts ALAC, which Chrome plays silent from an MP4, but not where it plays', () => {
+    const film = file('H.264', 'M4V', [track('a', 1, 'ALAC 2.0', true)], { hlsUrl: HLS });
+    expect(getPlaybackSource(film, options)).toMatchObject({ url: HLS, isHls: true });
+    expect(getPlaybackSource(film, { ...options, needsOpusAudio: true }).url).toBe(
+      `${HLS}?audio=opus`,
+    );
+    expect(getPlaybackSource(film, { ...options, audioTrackId: 'a' }).url).toBe(
+      `${HLS}?audio_track=1`,
+    );
+    expect(getPlaybackSource(film, { ...options, playsAlac: () => true })).toMatchObject({
+      url: '/api/v1/stream/x',
+      isHls: false,
+    });
+  });
+
+  it('converts the PCM kinds the server names, and plays the others from the file', () => {
+    const film = (needsConversion?: boolean) =>
+      file('H.264', 'MOV', [track('a', 1, 'PCM 2.0', needsConversion)], { hlsUrl: HLS });
+    expect(getPlaybackSource(film(true), { ...options, playsAlac: () => true }).url).toBe(HLS);
+    expect(getPlaybackSource(film(), options).url).toBe('/api/v1/stream/x');
+  });
+
+  it('converts a VP8 video only when another audio track is picked', () => {
+    const transcodeUrl = `${HLS}?video=h264`;
+    const clip = file('VP8', 'WEBM', [track('a', 1, 'Opus 2.0'), track('b', 2, 'VORBIS')], {
+      transcodeUrl,
+    });
+    for (const audioTrackId of [undefined, 'a']) {
+      expect(getPlaybackSource(clip, { ...options, audioTrackId })).toMatchObject({
+        url: '/api/v1/stream/x',
+        transcoding: false,
+      });
+    }
+    expect(getPlaybackSource(clip, { ...options, audioTrackId: 'b' })).toEqual({
+      url: `${transcodeUrl}&audio_track=2`,
+      isHls: true,
+      transcoding: true,
+    });
+  });
+});
+
 describe('positionToKeep', () => {
   it('keeps the place of a stream still loading when another track is picked', () => {
     // A track picked at 600 s, then another before the new stream reached 600 s.
