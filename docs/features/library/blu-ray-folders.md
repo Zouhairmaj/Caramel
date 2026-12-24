@@ -65,5 +65,5 @@ Automated tests only: unit tests in `bluray.rs` (a playlist's items and stream l
 
 ## Links
 
-- Depends on: [TS and M2TS files](ts-m2ts-files.md), [MKV, MP4 and TS reader (probe)](../engine/media-probe.md)
+- Depends on: [TS and M2TS files](ts-m2ts-files.md), [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md)
 - Related: [Library folders and automatic rescan](library-folders.md)

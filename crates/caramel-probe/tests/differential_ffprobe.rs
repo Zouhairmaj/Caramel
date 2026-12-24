@@ -1,5 +1,5 @@
 //! Differential test suite validating `caramel_probe` against `ffprobe` on real
-//! FFmpeg-generated MKV, MP4 and MPEG-TS / M2TS files.
+//! FFmpeg-generated MKV, MP4, MPEG-TS / M2TS and AVI files.
 //!
 //! Note: `ffprobe` is strictly confined to this test file and is NEVER invoked in `src/`.
 
@@ -104,6 +104,7 @@ fn assert_matches_ffprobe(probe: &ProbeResult, ff: &FfprobeOutput, expected_cont
             ff.format.format_name
         ),
         "ts" | "m2ts" => assert_eq!(ff.format.format_name, "mpegts"),
+        "avi" => assert_eq!(ff.format.format_name, "avi"),
         other => panic!("unexpected container {other}"),
     }
 
@@ -142,11 +143,12 @@ fn assert_matches_ffprobe(probe: &ProbeResult, ff: &FfprobeOutput, expected_cont
         };
         assert_eq!(track.kind, expected_kind, "stream {idx} kind mismatch");
 
-        assert_eq!(
-            track.codec,
-            normalize_ffprobe_codec(&ff_stream.codec_name),
-            "stream {idx} codec mismatch"
-        );
+        // An AVI only says "PCM" and the size of a sample; ffprobe names the kind.
+        let expected_codec = match normalize_ffprobe_codec(&ff_stream.codec_name) {
+            "pcm_s16le" if expected_container == "avi" => "pcm",
+            other => other,
+        };
+        assert_eq!(track.codec, expected_codec, "stream {idx} codec mismatch");
 
         let ff_lang = normalize_ffprobe_lang(ff_stream.tags.as_ref());
         assert_eq!(track.language, ff_lang, "stream {idx} language mismatch");
@@ -1463,4 +1465,274 @@ fn differential_prores() {
         let ext = path.extension().unwrap().to_str().unwrap();
         assert_matches_ffprobe(&probe, &run_ffprobe(&path), ext);
     }
+}
+
+/// Writes a 12 s AVI with FFmpeg: a 640x352 film at 23.976 pictures per second and a 48 kHz
+/// tone, encoded as `codecs` say.
+fn write_avi(dir: &TempDir, name: &str, codecs: &[&str]) -> std::path::PathBuf {
+    let path = dir.path().join(name);
+    let mut args: Vec<&str> = vec!["-y", "-f", "lavfi", "-i"];
+    args.push("testsrc2=duration=12:size=640x352:rate=24000/1001");
+    args.extend_from_slice(&["-f", "lavfi", "-i"]);
+    args.push("sine=frequency=440:duration=12:sample_rate=48000");
+    args.extend_from_slice(codecs);
+    args.extend_from_slice(&["-f", "avi", path.to_str().unwrap()]);
+    run_ffmpeg(&args);
+    path
+}
+
+/// A film as DivX and Xvid collections hold it: B-frames, and MP3 sound of variable bit rate.
+const XVID_VBR_MP3: [&str; 12] = [
+    "-c:v",
+    "mpeg4",
+    "-vtag",
+    "XVID",
+    "-bf",
+    "2",
+    "-b:v",
+    "800k",
+    "-c:a",
+    "libmp3lame",
+    "-q:a",
+    "4",
+];
+
+fn find(data: &[u8], name: &[u8; 4], from: usize) -> usize {
+    from + data[from..]
+        .windows(4)
+        .position(|w| w == name)
+        .expect("chunk in the sample")
+}
+
+/// Sets the 32-bit field `field` bytes into the chunk whose name is at `chunk`.
+fn set_field(data: &mut [u8], chunk: usize, field: usize, value: u32) {
+    data[chunk + 8 + field..][..4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[test]
+fn differential_avi_codecs_channels_and_length() {
+    let dir = tempfile::tempdir().unwrap();
+    #[rustfmt::skip]
+    let films: [(&str, &[&str], &str, &str); 9] = [
+        ("xvid.avi", &XVID_VBR_MP3, "mpeg4", "mp3"),
+        ("divx5.divx", &["-c:v", "mpeg4", "-vtag", "DX50", "-c:a", "libmp3lame", "-b:a", "128k"], "mpeg4", "mp3"),
+        ("divx3.avi", &["-c:v", "msmpeg4v3", "-vtag", "DIV3", "-c:a", "wmav2"], "msmpeg4v3", "wmav2"),
+        ("ac3.avi", &["-c:v", "mpeg4", "-c:a", "ac3", "-ac", "6"], "mpeg4", "ac3"),
+        // FFmpeg 6 names it by a GUID in an extended header.
+        ("eac3.avi", &["-c:v", "mpeg4", "-c:a", "eac3", "-ac", "6"], "mpeg4", "eac3"),
+        ("dts.avi", &["-c:v", "mpeg4", "-c:a", "dca", "-strict", "-2", "-ac", "6"], "mpeg4", "dts"),
+        ("camera.avi", &["-c:v", "mjpeg", "-c:a", "pcm_s16le"], "mjpeg", "pcm"),
+        ("h264.avi", &["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "mp2"], "h264", "mp2"),
+        ("mpeg2.avi", &["-c:v", "mpeg2video", "-c:a", "ac3"], "mpeg2video", "ac3"),
+    ];
+    for (name, codecs, video, audio) in films {
+        let path = write_avi(&dir, name, codecs);
+        let probe = probe_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_matches_ffprobe(&probe, &run_ffprobe(&path), "avi");
+        assert_eq!(probe.tracks[0].codec, video, "{name}");
+        assert_eq!(probe.tracks[1].codec, audio, "{name}");
+        assert!(probe.tracks.iter().all(|t| t.is_default), "{name}");
+        assert!(probe.bitrate_bps.is_some_and(|b| b > 0), "{name}");
+    }
+}
+
+#[test]
+fn differential_avi_with_two_named_sound_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    #[rustfmt::skip]
+    let path = write_avi(&dir, "two.avi", &[
+        "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "mpeg4",
+        "-c:a:0", "ac3", "-ac:a:0", "6", "-c:a:1", "libmp3lame", "-ac:a:1", "2",
+        "-metadata:s:a:0", "title=French 5.1", "-metadata:s:a:1", "title=English",
+    ]);
+    let probe = probe_file(&path).expect("probe AVI");
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "avi");
+    assert_eq!(probe.tracks[1].title.as_deref(), Some("French 5.1"));
+    assert_eq!(probe.tracks[2].title.as_deref(), Some("English"));
+    assert!(probe.tracks[1].is_default && !probe.tracks[2].is_default);
+}
+
+#[test]
+fn differential_avi_with_sound_only() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, quality) in [("vbr.avi", ["-q:a", "4"]), ("cbr.avi", ["-b:a", "128k"])] {
+        let codecs = ["-map", "1:a", "-c:a", "libmp3lame", quality[0], quality[1]];
+        let path = write_avi(&dir, name, &codecs);
+        let probe = probe_file(&path).expect("probe AVI");
+        assert_matches_ffprobe(&probe, &run_ffprobe(&path), "avi");
+    }
+}
+
+/// A missing or wrong index changes nothing: it is never read.
+#[test]
+fn avi_index_missing_or_wrong_gives_the_same_film() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let expected = caramel_probe::probe_bytes(&whole).unwrap();
+    let index = whole.windows(4).rposition(|w| w == b"idx1").unwrap();
+    let mut wrong = whole.clone();
+    wrong[index + 8..].fill(0xFF);
+    for data in [&wrong[..], &whole[..index]] {
+        let probe = caramel_probe::probe_bytes(data).expect("still a film");
+        assert_eq!(probe.tracks, expected.tracks);
+        assert_eq!(probe.duration_seconds, expected.duration_seconds);
+    }
+}
+
+/// An unfinished download plays as far as it goes, and has that length, as in ffprobe.
+#[test]
+fn differential_avi_cut_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let whole = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let cut = dir.path().join("cut.avi");
+    std::fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+    let probe = probe_file(&cut).expect("probe the cut AVI");
+    let ff = run_ffprobe(&cut);
+    let ff_seconds: f64 = ff.format.duration.unwrap().parse().unwrap();
+    let seconds = probe.duration_seconds.unwrap();
+    assert!((seconds - ff_seconds).abs() < 0.6, "{seconds} {ff_seconds}");
+    assert_eq!(probe.tracks.len(), 2);
+
+    // Down to the headers, and into them, the title stays.
+    let movi = find(&whole, b"movi", 0);
+    for end in [movi + 4, movi, movi / 2, find(&whole, b"strf", 0) + 48] {
+        let probe = caramel_probe::probe_bytes(&whole[..end]).expect("headers only");
+        assert_eq!(probe.tracks[0].codec, "mpeg4", "cut at {end}");
+        assert_eq!(probe.tracks[0].width, Some(640), "cut at {end}");
+    }
+}
+
+/// A capture that stopped before its headers were filled in: sizes and lengths of 0, no index.
+/// ffprobe gives it no length.
+#[test]
+fn avi_never_finished_gets_an_estimated_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let index = data.windows(4).rposition(|w| w == b"idx1").unwrap();
+    data.truncate(index);
+    let avih = find(&data, b"avih", 0);
+    set_field(&mut data, avih, 16, 0);
+    if let Some(dmlh) = data.windows(4).position(|w| w == b"dmlh") {
+        set_field(&mut data, dmlh, 0, 0);
+    }
+    let video = find(&data, b"strh", 0);
+    set_field(&mut data, video, 32, 0);
+    let audio = find(&data, b"strh", video + 4);
+    set_field(&mut data, audio, 32, 0);
+    let movi = find(&data, b"movi", 0);
+    data[movi - 4..movi].fill(0);
+    data[4..8].fill(0);
+    let probe = caramel_probe::probe_bytes(&data).expect("probe the capture");
+    let seconds = probe.duration_seconds.unwrap();
+    assert!((seconds - 12.0).abs() < 0.2, "{seconds}");
+    assert_eq!(probe.tracks.len(), 2);
+}
+
+/// The largest size, signed or not, stands for "not known yet": the film is not a cut one.
+#[test]
+fn avi_with_a_placeholder_size_keeps_its_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let expected = caramel_probe::probe_bytes(&data).unwrap().duration_seconds;
+    assert!(expected.is_some());
+    let movi = find(&data, b"movi", 0);
+    for size in [0x7FFF_FFFF_u32, 0x7FFF_FFFE, 0xFFFF_FFFF] {
+        data[movi - 4..movi].copy_from_slice(&size.to_le_bytes());
+        let probe = caramel_probe::probe_bytes(&data).unwrap();
+        assert_eq!(probe.duration_seconds, expected, "{size:#x}");
+    }
+}
+
+/// A camcorder capture saved as "type 1" DV: one stream (`iavs`) holds the picture and the
+/// sound, and its header is a `DVINFO`, not a picture header.
+#[test]
+fn differential_avi_dv_with_its_sound_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dv.avi");
+    #[rustfmt::skip]
+    run_ffmpeg(&[
+        "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=720x576:rate=25",
+        "-c:v", "dvvideo", "-pix_fmt", "yuv420p", path.to_str().unwrap(),
+    ]);
+    // FFmpeg writes "type 2" (`vids`) only.
+    let mut data = std::fs::read(&path).unwrap();
+    let strh = find(&data, b"strh", 0);
+    data[strh + 8..strh + 12].copy_from_slice(b"iavs");
+    let strf = find(&data, b"strf", 0);
+    for word in data[strf + 8..strf + 40].as_chunks_mut::<4>().0 {
+        *word = 0x5F31_0080_u32.to_le_bytes();
+    }
+    std::fs::write(&path, &data).unwrap();
+
+    let probe = probe_file(&path).expect("probe the capture");
+    let ff = run_ffprobe(&path);
+    assert_eq!(probe.tracks.len(), 1);
+    let track = &probe.tracks[0];
+    assert_eq!(track.codec, ff.streams[0].codec_name);
+    assert_eq!(track.codec, "dvvideo");
+    assert_eq!((track.width, track.height), (Some(720), Some(576)));
+    assert_eq!(probe.duration_seconds, Some(2.0));
+}
+
+/// Old programs wrote track names in Windows-1252.
+#[test]
+fn avi_track_name_in_windows_1252() {
+    let dir = tempfile::tempdir().unwrap();
+    #[rustfmt::skip]
+    let path = write_avi(&dir, "named.avi", &[
+        "-c:v", "mpeg4", "-c:a", "libmp3lame", "-metadata:s:a:0", "title=Fran_ais",
+    ]);
+    let mut data = std::fs::read(path).unwrap();
+    let name = find(&data, b"Fran", 0);
+    data[name + 4] = 0xE7;
+    let probe = caramel_probe::probe_bytes(&data).unwrap();
+    assert_eq!(probe.tracks[1].title.as_deref(), Some("Français"));
+}
+
+/// Over 1 GiB, some programs count only the first part in the stream header: the OpenDML
+/// header has the whole length.
+#[test]
+fn avi_in_several_parts_has_its_whole_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let video = find(&data, b"strh", 0);
+    // `dmlh` takes the place of the last eight bytes of padding before `movi`.
+    let movi = find(&data, b"movi", 0) - 8;
+    let junk = data[..movi].windows(4).rposition(|w| w == b"JUNK").unwrap();
+    let size = u32::try_from(movi - junk - 8 - 12).unwrap();
+    data[junk + 4..junk + 8].copy_from_slice(&size.to_le_bytes());
+    data[movi - 12..movi - 8].copy_from_slice(b"dmlh");
+    data[movi - 8..movi - 4].copy_from_slice(&4_u32.to_le_bytes());
+    set_field(&mut data, movi - 12, 0, 200_000);
+    set_field(&mut data, video, 32, 288);
+    let probe = caramel_probe::probe_bytes(&data).unwrap();
+    let seconds = probe.duration_seconds.unwrap();
+    assert!(
+        (seconds - 200_000.0 * 1001.0 / 24_000.0).abs() < 0.01,
+        "{seconds}"
+    );
+}
+
+/// The headers and the first chunks only, whatever the size of the film.
+#[test]
+fn avi_reads_a_small_part_of_the_file() {
+    struct Counting<R>(R, u64);
+    impl<R: std::io::Read> std::io::Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1 += n as u64;
+            Ok(n)
+        }
+    }
+    impl<R: std::io::Seek> std::io::Seek for Counting<R> {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_avi(&dir, "film.avi", &XVID_VBR_MP3);
+    let mut reader = Counting(std::fs::File::open(&path).unwrap(), 0);
+    let probe = caramel_probe::probe_reader(&mut reader).unwrap();
+    assert!(probe.size_bytes > 500_000, "{}", probe.size_bytes);
+    assert!(reader.1 < 16 * 1024, "{} bytes read", reader.1);
 }

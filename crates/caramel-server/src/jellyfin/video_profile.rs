@@ -43,6 +43,7 @@ fn container_names(container: &str) -> &'static [&'static str] {
         "m4v" => &["m4v", "mp4"],
         "mov" => &["mov", "mp4"],
         "ts" | "m2ts" => &["ts", "mpegts", "m2ts"],
+        "avi" => &["avi"],
         _ => &[],
     }
 }

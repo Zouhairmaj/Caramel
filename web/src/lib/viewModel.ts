@@ -130,6 +130,10 @@ export function unplayableVideoReason(
   item: MediaItem,
   playsVideoType: (mime: string) => boolean = browserPlaysVideoType,
 ): string | undefined {
+  // Browsers do not read AVI files, whatever is inside, and the server cannot repackage them (CAR-105).
+  if (item.specs?.container === 'AVI') {
+    return 'This is an AVI file, a format Caramel cannot play in the browser yet. An app that plays AVI files, on a TV, phone or computer, can still open it.';
+  }
   const codec = item.specs?.videoCodec;
   if (!codec) return undefined;
   // Only Matroska and TS always go through the server's HLS remux; other files (MP4, WebM…)

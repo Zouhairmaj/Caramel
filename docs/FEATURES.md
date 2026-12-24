@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-134 features (87 for users, 47 inside the app): 105 stable, 27 beta, 2 planned; verified on a device 3, by tests 125, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
+136 features (89 for users, 47 inside the app): 105 stable, 29 beta, 2 planned; verified on a device 3, by tests 127, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -109,6 +109,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
 | [Blu-ray disc folders](features/library/blu-ray-folders.md) | A Blu-ray copied as a folder (BDMV) shows up as one film, named by its folder, with the languages of its tracks, and plays like a .m2ts file, whole even when the disc cuts it over several files. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length, and play in the web player. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
+| [AVI files](features/library/avi-files.md) | Old DivX and Xvid films (.avi, .divx) are added to the library with their tracks and length, and sent as they are to the apps that play them; the web player says it cannot. | beta | tests | 0.6.0-beta.2 | web app, Jellyfin apps, server |
 | [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
 | [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |
 | [Posters and details from .nfo files and TMDB](features/library/metadata-nfo-tmdb.md) | Titles, summaries, posters, title logos, cast photos and episode images come from local .nfo files first, then TMDB, with nothing to set up. | stable | tests | 0.1.0-beta.2 | web app, Jellyfin apps |
@@ -186,7 +187,7 @@ What keeps Caramel fast and light, down to a 1 GB ARM Synology.
 | Feature | In one line | Status | Verified | Since | Platforms |
 | --- | --- | --- | --- | --- | --- |
 | [Small memory footprint, one binary](features/performance/small-footprint.md) | One self-contained program with the web app inside; no FFmpeg, Node.js or .NET at runtime. | stable | tests | 0.1.0-beta.1 | all |
-| [Scans without ffprobe](features/performance/no-ffprobe-scan.md) | Caramel reads MKV and MP4 headers itself, so scans stay fast on a small NAS. | stable | tests | 0.1.0-beta.1 | all |
+| [Scans without ffprobe](features/performance/no-ffprobe-scan.md) | Caramel reads the headers of video files itself, so scans stay fast on a small NAS. | stable | tests | 0.1.0-beta.1 | all |
 | [Playback first on a small NAS](features/performance/memory-guard.md) | Scans, thumbnails and TMDB downloads wait when memory is short and slow down while a film plays; HLS pieces are no longer prepared ahead when memory is short or the machine swaps. | stable | tests | 0.4.0-beta.3 | all |
 | [NAS disks stay asleep while browsing](features/performance/nas-disk-sleep.md) | Disks are woken only when a film page opens, so playback starts without waiting. | stable | tests | 0.2.0-beta.7 | all |
 
@@ -205,7 +206,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | [Memory handed back on the glibc Linux builds](features/engine/glibc-malloc.md) | The glibc Linux builds (Linux x86_64, Docker amd64) cap the system allocator to 2 memory pools and return free memory above 1 MB, so a server no longer keeps half a gigabyte after a few 4K players. | beta | tests | 0.5.0-beta.8 | Linux, Docker, Synology |
 | [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) and the Mac app use jemalloc instead of the system allocator, which makes HLS pieces about 3 times faster on Linux, and hand unused memory back after about 1 s, sooner with 2 GB of RAM or less. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker, Mac |
 | [Half the memory for a 4K remux](features/engine/no-needless-copies.md) | HLS pieces and Direct Play avoid needless copies. | stable | tests | 0.3.0-beta.6 | server |
-| [MKV, MP4 and TS reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision and Atmos from MKV, MP4 and MPEG-TS / M2TS files, and chapters from MKV and MP4, in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
+| [MKV, MP4, TS and AVI reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision and Atmos from MKV, MP4, MPEG-TS / M2TS and AVI files, and chapters from MKV and MP4, in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
 | [MKV block reader with its index](features/engine/mkv-reader.md) | Finds any moment of an MKV through its Cues index, and reads only the blocks of the tracks it needs. | stable | tests | 0.1.0-beta.2 | server |
 | [fMP4 and HLS writer](features/engine/fmp4-hls-writer.md) | Builds HLS playlists and fMP4 init and media segments, with exact codec strings, from frames read in the source. | stable | tests | 0.1.0-beta.2 | server |
 | [Audio conversion pipeline](features/engine/audio-conversion-pipeline.md) | Decodes AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, ALAC, MPEG audio (MP1, MP2, MP3), Vorbis, PCM and Opus, mixes channels, and encodes Opus, AAC, FLAC or LPCM, in pure Rust. | stable | tests | 0.1.0-beta.7 | server |

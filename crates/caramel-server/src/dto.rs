@@ -519,6 +519,8 @@ pub fn build_media_summary_with_options(
     // The TS reader of the HLS remux plays some sound formats only: the others are not
     // offered, so that picking one never plays another track instead (CAR-104).
     let is_ts = primary_file.is_some_and(crate::playback::is_transport_stream);
+    // Nothing of an AVI plays in a browser: no direct play, no Night Mode sound (CAR-105).
+    let is_avi = primary_file.is_some_and(crate::playback::is_avi_container);
     let tracks: Vec<&MediaTrack> = if is_ts {
         tracks
             .into_iter()
@@ -551,7 +553,7 @@ pub fn build_media_summary_with_options(
     // The sounds left of a TS recording are all played.
     let plays = |codec: &str| is_ts || crate::playback::is_hls_audio_codec(codec);
     let converts_or_plays =
-        |codec: &str| plays(codec) || crate::playback::is_converted_audio_codec(codec);
+        |codec: &str| !is_avi && (plays(codec) || crate::playback::is_converted_audio_codec(codec));
     let remuxable = |t: &&MediaTrack| plays(&t.codec);
     let audio_track = if is_ts {
         crate::playback::ts_default_audio_track(audio_tracks_iter())
@@ -565,7 +567,8 @@ pub fn build_media_summary_with_options(
     // Direct play means the HLS remuxer can serve the file without transcoding: playable
     // video plus, when the file has audio, at least one remuxable audio track.
     let has_audio = tracks.iter().any(|t| t.kind == TrackKind::Audio);
-    let direct_play = video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+    let direct_play = !is_avi
+        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
         && (!has_audio
             || tracks
                 .iter()
@@ -655,7 +658,7 @@ pub fn build_media_summary_with_options(
         })
         .collect();
 
-    if show_night_mode_tracks {
+    if show_night_mode_tracks && !is_avi {
         for t in tracks
             .iter()
             .copied()
@@ -906,6 +909,8 @@ fn format_video_codec(codec: &str) -> String {
         "av1" => "AV1".to_owned(),
         "vp9" => "VP9".to_owned(),
         "mpeg2video" => "MPEG-2".to_owned(),
+        // DivX 3 and the Microsoft codec it came from.
+        "msmpeg4v1" | "msmpeg4v2" | "msmpeg4v3" => "MS-MPEG-4".to_owned(),
         "h264" | "avc" | "h.264" => "H.264".to_owned(),
         "prores" | "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "ProRes".to_owned(),
         other => other.to_ascii_uppercase(),
@@ -1362,6 +1367,25 @@ mod tests {
         let summary = build_media_summary(&item, &[mkv], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_some());
         assert_eq!(summary.specs.video_codec, "HEVC");
+    }
+
+    #[test]
+    fn an_avi_is_described_but_not_offered_to_the_browser() {
+        let item = item();
+        for codec in ["mpeg4", "msmpeg4v3", "h264"] {
+            let avi = file(&item, "/m/film.avi");
+            let tracks = vec![
+                track(&avi, TrackKind::Video, codec, true),
+                track(&avi, TrackKind::Audio, "mp3", true),
+            ];
+            let summary = build_media_summary(&item, &[avi], &tracks, &[], Vec::new(), None);
+            assert_eq!(summary.specs.container, "AVI");
+            assert!(!summary.specs.direct_play, "{codec}");
+            assert!(summary.hls_url.is_none() && summary.transcode_url.is_none());
+            assert_eq!(summary.audio_tracks.len(), 1, "no Night Mode sound");
+            assert!(!summary.audio_tracks[0].direct_play);
+        }
+        assert_eq!(format_video_codec("msmpeg4v3"), "MS-MPEG-4");
     }
 
     #[test]
