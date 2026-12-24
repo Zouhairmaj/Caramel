@@ -258,17 +258,20 @@ pub async fn scan_library_with_progress(
                 if let Some(p) = &progress {
                     p.processed_files.fetch_add(1, Ordering::Relaxed);
                 }
-                let stored = external_subtitles.remove(&existing.id).unwrap_or_default();
-                let found: Vec<String> = file
+                let mut stored = external_subtitles.remove(&existing.id).unwrap_or_default();
+                let mut found: Vec<String> = file
                     .sidecars
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect();
+                // A file keeps its number when others come, so the numbers follow no order.
+                stored.sort_unstable();
+                found.sort_unstable();
                 if stored != found {
                     debug!(path = %file.path.display(), "refreshing external subtitles");
                     let tracks = external_subtitle_tracks(existing.id, &file.path, &file.sidecars);
                     if let Err(err) = db
-                        .replace_external_subtitle_tracks(existing.id, &tracks)
+                        .replace_external_subtitle_tracks(existing.id, tracks)
                         .await
                     {
                         let msg = format!(
