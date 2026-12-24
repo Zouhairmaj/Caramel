@@ -47,4 +47,4 @@ Automated tests only: unit tests: `crates/caramel-probe/src/bitstream.rs`, `crat
 
 ## Links
 
-- Depends on: [fMP4 and HLS writer](../engine/fmp4-hls-writer.md), [MKV and MP4 reader (probe)](../engine/media-probe.md)
+- Depends on: [fMP4 and HLS writer](../engine/fmp4-hls-writer.md), [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md)

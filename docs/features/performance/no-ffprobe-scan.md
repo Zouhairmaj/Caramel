@@ -16,7 +16,7 @@ platforms: [all]
 
 ## In one line
 
-Caramel reads MKV and MP4 headers itself, so scans stay fast on a small NAS.
+Caramel reads the headers of video files itself, so scans stay fast on a small NAS.
 
 ## What it does
 
@@ -37,7 +37,7 @@ A Jellyfin/Plex scan starts one `ffprobe` process per file, saturating the CPU a
 
 ## Limits
 
-Containers other than MKV, MP4 and WebM (AVI, TS) are not read.
+Containers other than MKV, MP4, WebM, MPEG-TS / M2TS and AVI (MPG, VOB, WMV…) are not read.
 
 ## Verified
 
@@ -45,4 +45,4 @@ Automated tests only: `crates/caramel-probe/tests/differential_ffprobe.rs`, `cra
 
 ## Links
 
-- Depends on: [MKV and MP4 reader (probe)](../engine/media-probe.md)
+- Depends on: [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md)

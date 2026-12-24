@@ -161,6 +161,13 @@ pub fn is_transport_stream(file: &MediaFile) -> bool {
     )
 }
 
+/// Returns `true` for an AVI file (`.avi`, `.divx`, `CAR-105`). Browsers do not play it and the
+/// HLS remuxer cannot read it: only apps that open AVI files themselves play it.
+#[must_use]
+pub fn is_avi_container(file: &MediaFile) -> bool {
+    file.container.trim().eq_ignore_ascii_case("avi")
+}
+
 /// Returns `true` for a sound track of a TS recording that the HLS remux plays: a format it
 /// reads ([`is_ts_remux_audio_codec`]), and for AAC in LATM, settings it can read. The probe
 /// gives no channel count to a LATM track whose settings it cannot read, and the TS reader,
@@ -340,7 +347,8 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 /// which fewer devices decode), then playable audio, and the container breaks ties: a
 /// Matroska file first (usually the fuller version: more tracks, the remuxer reads it best),
 /// a transport stream last (no player seeks in it as well, and few apps play it as is). A
-/// transport stream of unknown length does not play over HLS: nothing in it counts.
+/// transport stream of unknown length does not play over HLS: nothing in it counts. Nor does an
+/// AVI, which browsers and the HLS remuxer cannot read.
 ///
 /// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
@@ -351,7 +359,7 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mp4 = is_mp4_container(file);
     let ts = is_transport_stream(file);
-    if ts && file.duration_seconds.is_none() {
+    if is_avi_container(file) || ts && file.duration_seconds.is_none() {
         return 0;
     }
     let mut video = 0u8;
@@ -681,6 +689,23 @@ mod tests {
             picked(None, "h264", "/m/b.mkv", "mpeg2video").unwrap(),
             "/m/b.mkv"
         );
+    }
+
+    #[test]
+    fn an_avi_is_picked_only_without_another_version() {
+        let avi = file("/m/a.avi");
+        let other = file("/m/b.mp4");
+        let tracks = [
+            track(&avi, TrackKind::Video, "h264"),
+            track(&avi, TrackKind::Audio, "ac3"),
+            track(&other, TrackKind::Video, "av1"),
+        ];
+        let files = [avi, other];
+        let picked = |files: &[MediaFile]| {
+            preferred_playback_file(files, &tracks).map(|f| f.container.clone())
+        };
+        assert_eq!(picked(&files).as_deref(), Some("mp4"));
+        assert_eq!(picked(&files[..1]).as_deref(), Some("avi"));
     }
 
     #[test]

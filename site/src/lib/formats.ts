@@ -47,7 +47,13 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         ),
         apps: { verdict: "Not tested", note: "Sent as is to apps that say they play TS." },
       },
-      { name: "AVI, MPG, VOB, WMV, FLV", web: notYet(), apps: notYet("The scan sees them but doesn't add them.") },
+      {
+        name: "AVI, DIVX",
+        detail: "DivX and Xvid films",
+        web: notYet("The film is in the library, and the player says why it can't play it."),
+        apps: { verdict: "Not tested", note: "Added to the library since 0.6.0-beta.2. Sent as is." },
+      },
+      { name: "MPG, VOB, WMV, FLV", web: notYet(), apps: notYet("The scan sees them but doesn't add them.") },
       {
         name: "Blu-ray folders",
         detail: "BDMV",
@@ -72,7 +78,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       { name: "H.264 10 bit", web: converted("To H.264 8 bit. Browsers don't play 10 bit H.264."), apps: works("If the app decodes it.") },
       { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
-      { name: "VC-1, Xvid, DivX", detail: "inside an MKV", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
+      { name: "VC-1, Xvid, DivX", detail: "inside an MKV or AVI", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
     ],
     box: {
       title: "Limits of video conversion",
