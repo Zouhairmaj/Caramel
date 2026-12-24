@@ -498,12 +498,13 @@ export function PlayerPage() {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
     video.volume = muted ? 0 : volume;
-    if (isPlaying) {
+    // A file whose picture cannot be shown would play its sound behind the message (CAR-388).
+    if (isPlaying && !streamError) {
       void video.play().catch(() => undefined);
     } else {
       video.pause();
     }
-  }, [isPlaying, volume, muted, streamSource.url]);
+  }, [isPlaying, volume, muted, streamSource.url, streamError]);
 
   // Save the position while a real stream plays (every 15 s, and on pause or leaving the player),
   // so "Resume" starts where the viewer stopped, not only where they last clicked the timeline.

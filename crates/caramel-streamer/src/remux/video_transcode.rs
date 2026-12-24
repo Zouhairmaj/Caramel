@@ -1,8 +1,8 @@
 //! Fallback video transcoding in pure Rust (`CAR-18`, step 2).
 //!
-//! When a player cannot decode a film's video (MPEG-2 from a DVD, 10-bit H.264, HEVC in Firefox,
-//! AV1/VP9 in an older Safari), each HLS segment is decoded with `craft-video`, deinterlaced if
-//! needed, scaled down to fit the server's size budget, and encoded again as 8-bit H.264 High.
+//! When a player cannot decode a film's video (MPEG-2 from a DVD, ProRes, 10-bit H.264, HEVC in
+//! Firefox, AV1/VP9 in an older Safari, VP8 with another audio track), each HLS segment is
+//! decoded with `craft-video`, deinterlaced if needed, scaled down to fit the server's size budget, and encoded again as 8-bit H.264 High.
 //!
 //! Every segment starts on a source key frame and is encoded by a fresh encoder whose first
 //! picture is an IDR, so segments stay independent: seeking works, and two segments can be built
@@ -16,6 +16,7 @@
 //! The pipeline streams picture by picture (decode → scale → encode) to keep memory flat on a
 //! 1 GB NAS: only the scaled pictures waiting in the encoder's lookahead are held.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -181,6 +182,8 @@ pub fn decoder_codec(codec: &MkvCodec) -> Option<CodecId> {
         MkvCodec::Av1 => Some(CodecId::Av1),
         MkvCodec::Vp9 => Some(CodecId::Vp9),
         MkvCodec::Mpeg2 => Some(CodecId::Mpeg2Video),
+        MkvCodec::Vp8 => Some(CodecId::Vp8),
+        MkvCodec::ProRes => Some(CodecId::ProRes),
         _ => None,
     }
 }
@@ -778,7 +781,10 @@ fn first_picture(params: &CodecParams, packets: &[MkvFrame]) -> CaramelResult<(V
 /// The decoder behind a transcode: `craft-video` for every codec, `rust_h264` for H.264
 /// above 8 bits (Hi10P anime).
 enum DecoderKind {
-    Craft(TrackDecoder),
+    Craft {
+        decoder: TrackDecoder,
+        codec: CodecId,
+    },
     DeepH264 {
         decoder: Box<rust_h264::decoder::OrderedDecoder<i64>>,
         length_size: usize,
@@ -786,6 +792,34 @@ enum DecoderKind {
         /// an HDR source must be recognised to be tone-mapped.
         color: ColorTags,
     },
+}
+
+/// The packet to give the decoder. ProRes and VP8 pictures each say their own size, which can
+/// be far larger than the one the container gave: one too big for this machine is refused.
+/// Matroska leaves out the 8 bytes a ProRes frame starts with; they are put back.
+fn checked_packet(codec: CodecId, packet: &[u8]) -> Result<Cow<'_, [u8]>, String> {
+    const PRORES_FRAME: &[u8] = b"icpf";
+    let mut packet = Cow::Borrowed(packet);
+    let size = match codec {
+        CodecId::ProRes => {
+            if packet.get(4..8) != Some(PRORES_FRAME) {
+                let size = u32::try_from(packet.len() + 8).map_err(|e| e.to_string())?;
+                packet = Cow::Owned([&size.to_be_bytes(), PRORES_FRAME, &packet].concat());
+            }
+            let header = craft_video::prores::probe(&packet).map_err(|e| e.to_string())?;
+            Some((u32::from(header.width), u32::from(header.height)))
+        }
+        CodecId::Vp8 => {
+            craft_video::vp8::keyframe_info(&packet).map(|info| (info.width, info.height))
+        }
+        _ => None,
+    };
+    if size.is_some_and(|(width, height)| {
+        source_too_tall(height) || u64::from(width) * u64::from(height) > MAX_H264_CODED_PIXELS
+    }) {
+        return Err("picture too large to decode on this machine".into());
+    }
+    Ok(packet)
 }
 
 /// A decoder that never fails a segment: a rejected packet is skipped (and remembered).
@@ -796,42 +830,44 @@ struct SourceDecoder {
 
 impl SourceDecoder {
     fn new(params: &CodecParams, deep_h264: bool) -> CaramelResult<Self> {
-        let kind =
-            if deep_h264 {
-                let mut decoder = Box::new(rust_h264::decoder::OrderedDecoder::new());
-                let config = rust_h264::nal::parse_avcc_config(&params.extradata).map_err(|e| {
-                    CaramelError::Validation(format!("H.264 configuration unreadable: {e}"))
-                })?;
-                for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
-                    if !h264_nal_fits_this_machine(nal) {
-                        return Err(CaramelError::Validation(
-                            "H.264 picture too large to decode on this machine".into(),
-                        ));
-                    }
-                    decoder
-                        .decode_nal_with_meta(nal, 0)
-                        .map_err(|e| CaramelError::Validation(format!("H.264 SPS/PPS: {e}")))?;
+        let kind = if deep_h264 {
+            let mut decoder = Box::new(rust_h264::decoder::OrderedDecoder::new());
+            let config = rust_h264::nal::parse_avcc_config(&params.extradata).map_err(|e| {
+                CaramelError::Validation(format!("H.264 configuration unreadable: {e}"))
+            })?;
+            for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
+                if !h264_nal_fits_this_machine(nal) {
+                    return Err(CaramelError::Validation(
+                        "H.264 picture too large to decode on this machine".into(),
+                    ));
                 }
-                let color = config
-                    .sps_nals
-                    .first()
-                    .and_then(|nal| rust_h264::nal::parse_sps_info(nal).ok())
-                    .map_or(ColorTags::UNSPECIFIED, |sps| ColorTags {
-                        primaries: sps.primaries,
-                        transfer: sps.transfer,
-                        matrix: sps.matrix,
-                        full_range: sps.full_range,
-                    });
-                DecoderKind::DeepH264 {
-                    decoder,
-                    length_size: config.length_size,
-                    color,
-                }
-            } else {
-                DecoderKind::Craft(TrackDecoder::new(params).map_err(|e| {
+                decoder
+                    .decode_nal_with_meta(nal, 0)
+                    .map_err(|e| CaramelError::Validation(format!("H.264 SPS/PPS: {e}")))?;
+            }
+            let color = config
+                .sps_nals
+                .first()
+                .and_then(|nal| rust_h264::nal::parse_sps_info(nal).ok())
+                .map_or(ColorTags::UNSPECIFIED, |sps| ColorTags {
+                    primaries: sps.primaries,
+                    transfer: sps.transfer,
+                    matrix: sps.matrix,
+                    full_range: sps.full_range,
+                });
+            DecoderKind::DeepH264 {
+                decoder,
+                length_size: config.length_size,
+                color,
+            }
+        } else {
+            DecoderKind::Craft {
+                decoder: TrackDecoder::new(params).map_err(|e| {
                     CaramelError::Validation(format!("video cannot be decoded: {e}"))
-                })?)
-            };
+                })?,
+                codec: params.codec,
+            }
+        };
         Ok(Self {
             kind,
             last_error: None,
@@ -840,13 +876,17 @@ impl SourceDecoder {
 
     fn decode(&mut self, packet: &[u8], pts: i64) -> Vec<VideoFrame> {
         match &mut self.kind {
-            DecoderKind::Craft(decoder) => match decoder.decode(packet, pts) {
-                Ok(frames) => frames,
-                Err(e) => {
-                    self.last_error = Some(e.to_string());
-                    Vec::new()
+            DecoderKind::Craft { decoder, codec } => {
+                let decoded = checked_packet(*codec, packet)
+                    .and_then(|p| decoder.decode(&p, pts).map_err(|e| e.to_string()));
+                match decoded {
+                    Ok(frames) => frames,
+                    Err(e) => {
+                        self.last_error = Some(e);
+                        Vec::new()
+                    }
                 }
-            },
+            }
             DecoderKind::DeepH264 {
                 decoder,
                 length_size,
@@ -887,7 +927,7 @@ impl SourceDecoder {
 
     fn flush(&mut self) -> Vec<VideoFrame> {
         match &mut self.kind {
-            DecoderKind::Craft(decoder) => decoder.flush().unwrap_or_default(),
+            DecoderKind::Craft { decoder, .. } => decoder.flush().unwrap_or_default(),
             DecoderKind::DeepH264 { decoder, color, .. } => {
                 let color = *color;
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.flush_with_meta()))

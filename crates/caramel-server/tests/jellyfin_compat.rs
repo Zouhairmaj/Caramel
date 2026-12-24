@@ -3319,7 +3319,16 @@ async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_vid
         "VideoCodec": "h264", "AudioCodec": "aac"
     }]);
     for codec in [
-        "truehd", "dts", "flac", "mp2", "mp3", "opus", "vorbis", "pcm",
+        "truehd",
+        "dts",
+        "flac",
+        "mp2",
+        "mp3",
+        "opus",
+        "vorbis",
+        "pcm",
+        "pcm_s24be",
+        "alac",
     ] {
         set_audio(codec).await;
         let case = format!("HEVC + {codec} only, app without Opus");

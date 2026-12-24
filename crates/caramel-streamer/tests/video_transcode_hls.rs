@@ -324,6 +324,39 @@ fn interlaced_anamorphic_mpeg2_dvd_transcodes_to_square_h264() {
     check_transcode(&src, 480, (854, 480), 100);
 }
 
+/// ProRes, as cameras, Final Cut and recent iPhones write it (`CAR-388`): 10-bit 4:2:2 and
+/// 12-bit 4:4:4. A Matroska file leaves out the first 8 bytes of each picture.
+#[test]
+fn prores_transcodes_to_h264() {
+    let dir = tempdir().unwrap();
+    for (name, profile) in [("hq.mov", "3"), ("4444.mov", "4"), ("hq.mkv", "3")] {
+        let src = dir.path().join(name);
+        let video = ["-c:v", "prores_ks", "-profile:v", profile];
+        if make_clip(&src, "640x360:rate=25", &video) {
+            check_transcode(&src, 240, (426, 240), 100);
+        }
+    }
+}
+
+#[test]
+fn vp8_transcodes_to_h264() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("clip.mkv");
+    let video = [
+        "-c:v",
+        "libvpx",
+        "-b:v",
+        "3M",
+        "-g",
+        "50",
+        "-deadline",
+        "realtime",
+    ];
+    if make_clip(&src, "640x360:rate=25", &video) {
+        check_transcode(&src, 240, (426, 240), 100);
+    }
+}
+
 #[test]
 fn ten_bit_h264_transcodes_to_eight_bit() {
     let dir = tempdir().unwrap();

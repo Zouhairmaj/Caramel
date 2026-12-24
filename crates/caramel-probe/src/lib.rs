@@ -11,6 +11,7 @@ pub mod es;
 pub mod latm;
 pub mod mkv;
 pub mod mp4;
+pub mod pcm;
 pub mod ts;
 
 use std::io::{Cursor, Read, Seek, SeekFrom};

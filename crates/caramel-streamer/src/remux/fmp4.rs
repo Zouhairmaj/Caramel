@@ -208,6 +208,7 @@ impl Fmp4TrackConfig {
             MkvCodec::TrueHd => "mlpa".to_string(),
             MkvCodec::Opus => "opus".to_string(),
             MkvCodec::Flac => "fLaC".to_string(),
+            MkvCodec::Alac => "alac".to_string(),
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
             // MPEG-1 audio (ISO/IEC 14496-1 object type 0x6B); always converted before it
             // reaches a playlist.
@@ -215,8 +216,14 @@ impl Fmp4TrackConfig {
             MkvCodec::Vorbis => "vorbis".to_string(),
             // Only the LPCM bridge output reaches fMP4 (ISO/IEC 23003-5 `ipcm`).
             MkvCodec::PcmIntLe => "ipcm".to_string(),
-            MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
+            MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe | MkvCodec::PcmFloatBe | MkvCodec::PcmS8 => {
+                "lpcm".to_string()
+            }
+            MkvCodec::PcmALaw => "alaw".to_string(),
+            MkvCodec::PcmMuLaw => "ulaw".to_string(),
             MkvCodec::Mpeg2 => "mp2v".to_string(),
+            MkvCodec::Vp8 => "vp08".to_string(),
+            MkvCodec::ProRes => "apcn".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
@@ -958,16 +965,22 @@ fn write_stsd_box(
         | MkvCodec::Vorbis
         | MkvCodec::PcmIntLe
         | MkvCodec::PcmIntBe
-        | MkvCodec::PcmFloatLe => {
+        | MkvCodec::PcmFloatLe
+        | MkvCodec::PcmFloatBe
+        | MkvCodec::PcmS8
+        | MkvCodec::PcmALaw
+        | MkvCodec::PcmMuLaw
+        | MkvCodec::Alac => {
             return Err(CaramelError::Validation(format!(
                 "codec {:?} must be transcoded before fMP4 muxing",
                 track.codec
             )));
         }
-        MkvCodec::Mpeg2 => {
-            return Err(CaramelError::Validation(
-                "MPEG-2 video is only transcoded, never muxed into fMP4".into(),
-            ));
+        MkvCodec::Mpeg2 | MkvCodec::Vp8 | MkvCodec::ProRes => {
+            return Err(CaramelError::Validation(format!(
+                "{:?} video is only transcoded, never muxed into fMP4",
+                track.codec
+            )));
         }
         MkvCodec::Other(ref other) => {
             return Err(CaramelError::Validation(format!(

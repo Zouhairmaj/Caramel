@@ -83,6 +83,12 @@ export function browserNeedsOpusAudio(): boolean {
   return plays('opus') && !(plays('ec-3') && plays('ac-3'));
 }
 
+/** Whether this browser plays ALAC (Apple Lossless) from the file: Safari does. */
+export function browserPlaysAlac(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.createElement('video').canPlayType('audio/mp4; codecs="alac"') !== '';
+}
+
 /** Video codecs the server streams as they are (copied into HLS, never converted). */
 const STREAMED_VIDEO_CODECS = new Set(['H.264', 'HEVC', 'AV1', 'VP9']);
 
@@ -190,16 +196,18 @@ export function getPlaybackItem(
 export function getMediaStreamSource(
   item: MediaItem,
   needsOpusAudio: boolean = browserNeedsOpusAudio(),
+  playsAlac: () => boolean = browserPlaysAlac,
 ): { url?: string; isHls: boolean } {
   const hlsUrl = getMediaHlsUrl(item);
-  // An MP4 offers HLS to convert its Dolby (AC-3 / E-AC-3), DTS or TrueHD sound, or to play
+  // An MP4 offers HLS to convert its Dolby (AC-3 / E-AC-3), DTS, TrueHD or ALAC sound, or to play
   // another of its audio tracks: play it directly when this browser plays the sound the file
   // starts with, so the server does no work.
   if (
     hlsUrl &&
     !isRemuxedContainer(item) &&
     item.streamUrl &&
-    !(needsOpusAudio && firstAudioNeedsConverting(item))
+    !(needsOpusAudio && firstAudioNeedsConverting(item)) &&
+    !firstAudioIsSilent(item, playsAlac)
   ) {
     return { url: item.streamUrl, isHls: item.streamUrl.toLowerCase().includes('.m3u8') };
   }
@@ -237,13 +245,23 @@ function firstAudioNeedsConverting(item: MediaItem): boolean {
   return first === undefined || SOUND_TO_CONVERT.test(first.codec);
 }
 
+/**
+ * Whether the first audio track plays silent from the file here, with no error to tell: the
+ * server says which sounds Chrome and Edge do not play; Safari plays ALAC.
+ */
+function firstAudioIsSilent(item: MediaItem, playsAlac: () => boolean): boolean {
+  const first = realAudioTracks(item)[0];
+  if (!first?.needsConversion) return false;
+  return !(/^ALAC\b/i.test(first.codec) && playsAlac());
+}
+
 /** Night Mode entries carry `NIGHT_MODE_STREAM_INDEX_OFFSET` + the real track's stream index. */
 const NIGHT_MODE_STREAM_INDEX_OFFSET = 1000;
 
 /** Audio the HLS remuxer copies as it is (AAC, Dolby Digital, Dolby Digital Plus). */
 const COPIED_AUDIO = /^(AAC|AC3|EAC3)\b/i;
 /** Audio the HLS remuxer converts to Opus only when nothing else plays, or when asked. */
-const CONVERTED_AUDIO = /^(TrueHD|DTS|(FLAC|MP[123]|Opus|Vorbis|PCM)\b)/i;
+const CONVERTED_AUDIO = /^(TrueHD|DTS|(FLAC|ALAC|MP[123]|Opus|Vorbis|PCM)\b)/i;
 
 /**
  * The audio track that plays when the viewer picks none. A Matroska file goes through the HLS
@@ -320,6 +338,7 @@ export function getPlaybackSource(
     forceTranscode?: boolean;
     needsOpusAudio?: boolean;
     playsVideoType?: (mime: string) => boolean;
+    playsAlac?: () => boolean;
     /** The audio track the viewer chose; the server plays it instead of its default (CAR-196). */
     audioTrackId?: string;
   } = {},
@@ -329,7 +348,17 @@ export function getPlaybackSource(
   const transcodeUrl = getMediaTranscodeUrl(item);
   const trackQuery = audioTrackQuery(item, options.audioTrackId);
   const withTrack = (url: string) => (trackQuery ? withQueryParam(url, trackQuery) : url);
-  if ((reason || options.forceTranscode) && transcodeUrl) {
+  const hlsUrl = getMediaHlsUrl(item);
+  // A file played directly (an MP4, a WebM) always sounds its first track: another track needs the
+  // server's HLS stream, which only it can pick a track in.
+  const direct = playsFromFile(item);
+  const wantsAnotherTrack =
+    trackQuery !== undefined && (!direct || options.audioTrackId !== servedAudioTrackId(item));
+  // The server cannot copy some videos (VP8, ProRes) into the stream that plays another track:
+  // it converts them along.
+  const convertsForTrack =
+    wantsAnotherTrack && !hlsUrl && !STREAMED_VIDEO_CODECS.has(item.specs?.videoCodec ?? 'H.264');
+  if ((reason || options.forceTranscode || convertsForTrack) && transcodeUrl) {
     return {
       url: withTrack(needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl),
       isHls: true,
@@ -337,12 +366,6 @@ export function getPlaybackSource(
     };
   }
   if (reason) return { isHls: false, transcoding: false, message: reason };
-  const hlsUrl = getMediaHlsUrl(item);
-  // A file played directly (an MP4, a WebM) always sounds its first track: another track needs the
-  // server's HLS stream, which only it can pick a track in.
-  const direct = playsFromFile(item);
-  const wantsAnotherTrack =
-    trackQuery !== undefined && (!direct || options.audioTrackId !== servedAudioTrackId(item));
   if (wantsAnotherTrack && hlsUrl) {
     return {
       url: withTrack(needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl),
@@ -350,7 +373,7 @@ export function getPlaybackSource(
       transcoding: false,
     };
   }
-  const source = getMediaStreamSource(item, needsOpusAudio);
+  const source = getMediaStreamSource(item, needsOpusAudio, options.playsAlac);
   // An MP4 whose sound the server converts names its track there too.
   if (direct && source.isHls && hlsUrl && source.url?.startsWith(hlsUrl)) {
     return { url: withTrack(source.url), isHls: true, transcoding: false };

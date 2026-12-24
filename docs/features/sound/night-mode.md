@@ -20,7 +20,7 @@ An extra stereo track with louder dialogue and evened-out loud scenes, for every
 
 ## What it does
 
-Shows up as a normal audio track in the web player, Infuse, Android TV apps, Wholphin and Apple TV. Works for Dolby, DTS, TrueHD, AAC, FLAC, MP3, Vorbis, PCM and Opus.
+Shows up as a normal audio track in the web player, Infuse, Android TV apps, Wholphin and Apple TV. Works for Dolby, DTS, TrueHD, AAC, FLAC, ALAC, MP3, Vorbis, PCM and Opus.
 
 ## How it works
 

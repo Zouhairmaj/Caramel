@@ -35,7 +35,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       { name: "MKV", detail: ".mkv", web: works("Repackaged for the browser. The picture is copied, not re-encoded."), apps: works("Sent as is.") },
       {
         name: "MP4, M4V, MOV",
-        web: works("Played directly by the browser. An iPhone video in HEVC is converted to H.264 when the browser doesn't play HEVC. ProRes isn't converted."),
+        web: works("Played directly by the browser. An iPhone video in HEVC is converted to H.264 when the browser doesn't play HEVC. Since 0.6.0-beta.2, so is a ProRes video."),
         apps: works(),
       },
       { name: "WebM", web: works("Played directly by the browser. Its other audio tracks and its subtitles since 0.6.0-beta.2."), apps: works() },
@@ -72,6 +72,18 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       { name: "H.264 10 bit", web: converted("To H.264 8 bit. Browsers don't play 10 bit H.264."), apps: works("If the app decodes it.") },
       { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
+      {
+        name: "ProRes",
+        detail: "cameras and editing software",
+        web: converted("To H.264, since 0.6.0-beta.2. Speed on a NAS not measured."),
+        apps: works("If the app decodes it. An app that says it can't decode it gets it converted to H.264."),
+      },
+      {
+        name: "VP8",
+        detail: "older WebM",
+        web: works("As is from a WebM. Converted to H.264 from an MKV, or to play another audio track, since 0.6.0-beta.2."),
+        apps: works("If the app decodes it. An app that says it can't decode it gets it converted to H.264."),
+      },
       { name: "VC-1, Xvid, DivX", detail: "inside an MKV", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
     ],
     box: {
@@ -116,6 +128,12 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "MP3, FLAC, Opus, Vorbis, PCM",
         web: works("As is from an MP4 or WebM. From an MKV, converted to Opus, since 0.6.0-beta.2."),
         apps: works(),
+      },
+      {
+        name: "ALAC",
+        detail: "Apple Lossless",
+        web: converted("To Opus, since 0.6.0-beta.2. As is where the browser plays it, like Safari."),
+        apps: works("If the app decodes it."),
       },
       { name: "MP2", detail: "TV recordings", web: converted("To Opus, since 0.6.0-beta.1."), apps: works() },
       {

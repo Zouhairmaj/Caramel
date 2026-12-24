@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
 
+use crate::pcm::PcmFormat;
 use crate::{
     ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language,
     normalize_title, parse_dv_profile,
@@ -628,6 +629,15 @@ fn parse_audio_sample_entry<R: Read + Seek>(
     if entry.payload_len() < 28 {
         return Ok(());
     }
+    if is_pcm_fourcc(&entry.fourcc) {
+        reader.seek(SeekFrom::Start(entry.payload_start))?;
+        let body = read_capped_bytes(reader, entry.payload_len())?;
+        if let Some(format) = PcmFormat::from_sample_entry(&entry.fourcc, &body) {
+            tb.codec = Some(format.codec_name());
+            tb.channels = Some(i32::from(format.channels));
+            return Ok(());
+        }
+    }
     reader.seek(SeekFrom::Start(entry.payload_start + 8))?;
     let version = read_u16_be(reader)?;
 
@@ -649,8 +659,9 @@ fn parse_audio_sample_entry<R: Read + Seek>(
             44
         }
         2 => {
-            if entry.payload_len() >= 36 {
-                reader.seek(SeekFrom::Start(entry.payload_start + 32))?;
+            // `SoundDescriptionV2`: the sample rate (a float) at 32, then the channels.
+            if entry.payload_len() >= 44 {
+                reader.seek(SeekFrom::Start(entry.payload_start + 40))?;
                 let ch = read_u32_be(reader)?;
                 if ch > 0 {
                     tb.channels = i32::try_from(ch).ok();
@@ -926,6 +937,26 @@ fn parse_btrt<R: Read>(
     Ok(())
 }
 
+/// The codes QuickTime and MP4 files give uncompressed sound.
+fn is_pcm_fourcc(fourcc: &[u8; 4]) -> bool {
+    matches!(
+        fourcc,
+        b"sowt"
+            | b"twos"
+            | b"raw "
+            | b"NONE"
+            | b"in24"
+            | b"in32"
+            | b"fl32"
+            | b"fl64"
+            | b"lpcm"
+            | b"alaw"
+            | b"ulaw"
+            | b"ipcm"
+            | b"fpcm"
+    )
+}
+
 fn map_mp4_fourcc(fourcc: &[u8; 4]) -> String {
     match fourcc {
         b"avc1" | b"avc3" => "h264".into(),
@@ -941,6 +972,7 @@ fn map_mp4_fourcc(fourcc: &[u8; 4]) -> String {
         b"Opus" => "opus".into(),
         b"fLaC" => "flac".into(),
         b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" => "dts".into(),
+        b"apco" | b"apcs" | b"apcn" | b"apch" | b"ap4h" | b"ap4x" => "prores".into(),
         b"tx3g" | b"text" => "mov_text".into(),
         b"wvtt" => "webvtt".into(),
         b"stpp" => "ttml".into(),

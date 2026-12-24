@@ -463,6 +463,8 @@ fn codec_name(codec: &str) -> String {
         "pcm_bluray" => "LPCM".to_owned(),
         "flac" => "FLAC".to_owned(),
         "opus" => "Opus".to_owned(),
+        "prores" => "ProRes".to_owned(),
+        pcm if crate::dto::is_pcm_name(pcm) => "PCM".to_owned(),
         other => other.to_ascii_uppercase(),
     }
 }
