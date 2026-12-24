@@ -80,7 +80,6 @@ fn normalize_ffprobe_codec(codec_name: &str) -> &str {
     match codec_name {
         "subrip" => "srt",
         "hdmv_pgs_subtitle" => "pgs",
-        "pcm_s16le" => "pcm",
         other => other,
     }
 }
@@ -144,11 +143,12 @@ fn assert_matches_ffprobe(probe: &ProbeResult, ff: &FfprobeOutput, expected_cont
         };
         assert_eq!(track.kind, expected_kind, "stream {idx} kind mismatch");
 
-        assert_eq!(
-            track.codec,
-            normalize_ffprobe_codec(&ff_stream.codec_name),
-            "stream {idx} codec mismatch"
-        );
+        // An AVI only says "PCM" and the size of a sample; ffprobe names the kind.
+        let expected_codec = match normalize_ffprobe_codec(&ff_stream.codec_name) {
+            "pcm_s16le" if expected_container == "avi" => "pcm",
+            other => other,
+        };
+        assert_eq!(track.codec, expected_codec, "stream {idx} codec mismatch");
 
         let ff_lang = normalize_ffprobe_lang(ff_stream.tags.as_ref());
         assert_eq!(track.language, ff_lang, "stream {idx} language mismatch");
