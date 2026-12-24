@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.3.0-beta.1
-tickets: [CAR-16]
+tickets: [CAR-16, CAR-377]
 docs: 
 depends_on: [subtitle-engine]
 related: [embedded-text-subtitles, external-subtitles, vobsub-dvd, subtitle-download, subtitle-sync-offset]
@@ -41,6 +41,8 @@ Plex/Jellyfin often burn PGS/ASS in through video transcoding; Caramel serves th
 ## Limits
 
 Jellyfin apps render these subtitles themselves.
+
+A window (2 minutes in the web player) decodes at most 64 Mpx of subtitle pictures, about 32 full-screen Full HD ones; past that, pictures of that window are left out and the player is not told. Ordinary dialogue stays far below; long animated signs or karaoke stored as pictures may reach it.
 
 ## Verified
 

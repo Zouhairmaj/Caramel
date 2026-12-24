@@ -677,6 +677,22 @@ mod tests {
     }
 
     #[test]
+    fn a_field_that_ends_early_keeps_the_lines_it_has() {
+        // Four white lines, then the bottom field (lines 1 and 3) is said to start at its
+        // second line: line 1 gets what is left and line 3 has no data.
+        let rows = vec![vec![(0, 1)]; 4];
+        let mut packet = spu(0, 0, 4, &rows, 10);
+        let area = [0x05, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03];
+        let at = packet.windows(7).position(|w| w == area).expect("area");
+        let bottom = at + 7 + 3;
+        assert_eq!(packet[bottom..bottom + 2], [0, 8]);
+        packet[bottom + 1] = 10;
+        let picture = decode_spu(&packet, &header()).expect("the rest of the picture");
+        let alpha: Vec<u8> = (0..4).map(|y| picture.rgba[y * 4 * 4 + 3]).collect();
+        assert_eq!(alpha, [255, 255, 255, 0]);
+    }
+
+    #[test]
     fn a_picture_larger_than_any_dvd_is_refused() {
         let mut packet = spu(0, 0, 4, &[vec![(0, 1)], vec![(0, 1)]], 10);
         // Rewrite the area to 4096×4096 (x2 = y2 = 0xfff).

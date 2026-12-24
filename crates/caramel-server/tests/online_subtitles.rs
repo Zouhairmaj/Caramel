@@ -807,7 +807,7 @@ async fn a_new_file_gets_the_subtitles_it_lacks_once() {
     std::fs::remove_file(&saved).unwrap();
     f.state
         .db
-        .replace_external_subtitle_tracks(new, &[])
+        .replace_external_subtitle_tracks(new, Vec::new())
         .await
         .unwrap();
     assert_eq!(
