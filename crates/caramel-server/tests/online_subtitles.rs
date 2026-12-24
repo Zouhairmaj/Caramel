@@ -122,8 +122,12 @@ async fn fake_services(seen: Seen) -> String {
                     0 => 22,
                     id => id,
                 };
+                // 97: as 98, after a while.
+                if file == 97 {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
                 // 98: too many searches today for Caramel's key.
-                if file == 98 {
+                if file == 97 || file == 98 {
                     return Err(StatusCode::TOO_MANY_REQUESTS);
                 }
                 Ok(Json(json!({"data": [
@@ -846,6 +850,35 @@ async fn a_spent_daily_quota_stops_the_automatic_downloads_for_a_while() {
     let later = Utc::now() + chrono::Duration::hours(7);
     let report = job.run_pass(&f.state, later).await.unwrap();
     assert_eq!(report.saved, 2);
+}
+
+#[tokio::test]
+async fn a_service_rests_six_hours_from_its_refusal_not_from_the_start_of_the_pass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let mut f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let services = OnlineSubtitleServices {
+        subdl_key: None,
+        ..(*f.state.online_subtitles).clone()
+    };
+    f.state = f.state.clone().with_online_subtitles(services);
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "One.mkv", &[]).await;
+
+    // The refusal comes one second after the pass started.
+    seen.offer.store(97, Ordering::SeqCst);
+    let mut job = AutoSubtitles::default();
+    let start = Utc::now();
+    job.run_pass(&f.state, start).await.unwrap();
+    assert_eq!(seen.searches.load(Ordering::SeqCst), 1);
+
+    seen.offer.store(22, Ordering::SeqCst);
+    let too_soon = start + chrono::Duration::hours(6) + chrono::Duration::milliseconds(500);
+    let report = job.run_pass(&f.state, too_soon).await.unwrap();
+    assert_eq!(report, PassReport::default(), "still resting");
+    let rested = start + chrono::Duration::hours(6) + chrono::Duration::minutes(5);
+    assert_eq!(job.run_pass(&f.state, rested).await.unwrap().saved, 1);
 }
 
 #[tokio::test]
