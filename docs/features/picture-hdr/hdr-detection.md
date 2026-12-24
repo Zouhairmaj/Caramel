@@ -46,4 +46,4 @@ Automated tests only: unit tests: `crates/caramel-probe/src/bitstream.rs`, `crat
 
 ## Links
 
-- Depends on: [MKV and MP4 reader (probe)](../engine/media-probe.md)
+- Depends on: [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md)

@@ -45,6 +45,7 @@ Not compared yet.
 
 - MKV only: DVD subtitles in an MP4 (`dvd_subtitle`) and `.idx`/`.sub` files next to the film are not shown.
 - Colour changes inside one subpicture (the SPU `CHG_COLCON` command, used for karaoke) are skipped: the base colours stay.
+- A window (2 minutes in the web player) decodes at most 64 Mpx of subtitle pictures, about 32 full-screen Full HD ones; past that, its remaining pictures are not shown and the player is not told. Ordinary dialogue stays far below (about 160 pictures filling the whole DVD frame).
 - Jellyfin apps read these tracks themselves.
 
 ## Verified

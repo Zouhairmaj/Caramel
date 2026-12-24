@@ -17,6 +17,7 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
+        "avi" | "divx" => "video/x-msvideo",
         // A film cut over several stream files or in a disc image is sent as one `.m2ts`.
         "ts" | "m2ts" | "mpls" | "iso" => "video/mp2t",
         "srt" => "application/x-subrip",
@@ -124,6 +125,11 @@ mod tests {
         assert_eq!(content_type_for_path(Path::new("a.webm")), "video/webm");
         assert_eq!(content_type_for_path(Path::new("a.ts")), "video/mp2t");
         assert_eq!(content_type_for_path(Path::new("a.m2ts")), "video/mp2t");
+        assert_eq!(content_type_for_path(Path::new("a.AVI")), "video/x-msvideo");
+        assert_eq!(
+            content_type_for_path(Path::new("a.divx")),
+            "video/x-msvideo"
+        );
         assert_eq!(content_type_for_path(Path::new("a.iso")), "video/mp2t");
         assert_eq!(
             content_type_for_path(Path::new("a.srt")),

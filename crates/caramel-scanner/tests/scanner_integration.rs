@@ -623,6 +623,68 @@ async fn catalog_index_matches_non_ascii_case_insensitively() {
 }
 
 #[tokio::test]
+async fn a_subtitle_file_keeps_its_number_and_id_when_others_come_and_go() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let srt = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n";
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Heat.1995.mkv", &mkv);
+    write_fixture(root, "Heat.1995.en.srt", srt);
+    write_fixture(root, "Heat.1995.nl.srt", srt);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    let scan = async || {
+        let report = scan_library(&db, &library).await.expect("scan");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let files = db.list_library_files(library.id).await.unwrap();
+        let mut tracks = db.list_media_tracks(files[0].id).await.unwrap();
+        tracks.retain(|t| t.external_path.is_some());
+        tracks
+    };
+    let of = |tracks: &[caramel_core::MediaTrack], name: &str| {
+        let file_name = format!("Heat.1995.{name}.srt");
+        tracks
+            .iter()
+            .find(|t| {
+                let path = t.external_path.as_deref().map(Path::new);
+                path.is_some_and(|p| p.ends_with(&file_name))
+            })
+            .map(|t| (t.stream_index, t.id))
+    };
+    let before = scan().await;
+    assert_eq!(before.len(), 2);
+
+    // A file that sorts between the two: an app playing the film still asks for the Dutch
+    // one by the number it was given, and the web player by its id.
+    write_fixture(root, "Heat.1995.fr.srt", srt);
+    let with_french = scan().await;
+    assert_eq!(with_french.len(), 3);
+    assert_eq!(of(&with_french, "en"), of(&before, "en"));
+    assert_eq!(of(&with_french, "nl"), of(&before, "nl"));
+
+    // Nothing changed: nothing is written again, although the numbers no longer follow the names.
+    let version = db.change_counters().await.unwrap();
+    scan().await;
+    assert_eq!(db.change_counters().await.unwrap(), version);
+
+    // The number of a file that went away is not given to the one that came at the same time.
+    fs::remove_file(root.join("Heat.1995.fr.srt")).unwrap();
+    write_fixture(root, "Heat.1995.de.srt", srt);
+    let with_german = scan().await;
+    assert_eq!(with_german.len(), 3);
+    assert_eq!(of(&with_german, "nl"), of(&before, "nl"));
+    let number = |found: Option<(i32, uuid::Uuid)>| found.map(|(index, _)| index);
+    assert_ne!(
+        number(of(&with_german, "de")),
+        number(of(&with_french, "fr"))
+    );
+}
+
+#[tokio::test]
 async fn subtitle_files_next_to_a_video_become_subtitle_tracks() {
     use caramel_core::TrackKind;
 
@@ -673,7 +735,12 @@ async fn subtitle_files_next_to_a_video_become_subtitle_tracks() {
     assert_eq!(report.skipped_unchanged, 1);
     let subs = subtitles(db.list_media_tracks(files[0].id).await.unwrap());
     assert_eq!(subs.len(), 2);
-    assert_eq!(subs[0].language.as_deref(), Some("fra"));
+    assert_eq!(subs[0].language.as_deref(), Some("eng"));
+    assert_eq!(
+        subs[1].language.as_deref(),
+        Some("fra"),
+        "a new file comes after those already numbered"
+    );
     // The container's own streams are kept.
     assert!(
         db.list_media_tracks(files[0].id)

@@ -29,7 +29,7 @@ Titles that were there before the option was turned on are left alone. A subtitl
 1. `GET` and `PUT /api/v1/settings/auto-subtitles` (`{enabled, languages}`, admins only) read and save the choice in `<data_dir>/.auto_subtitles`, with the moment it was turned on. Changing the languages keeps that moment; turning it off then on again starts from now.
 2. A background pass runs when a library's enrichment ends, when the setting changes, at start-up, and every 6 hours. It takes the files first seen since that moment, newest first, and leaves out those the enrichment has not been over yet: without a TMDB id a lookup would be wasted. A forced subtitle does not count as having the language. `fre`, `fra` and `fr` are one language, and so are `pt` and `pt-br`.
 3. The best file is one made for this exact video (same hash), then one without descriptions for the hard of hearing, then the most downloaded. Files that translate only the foreign-language parts are never picked. At most one download is tried per service.
-4. When a service says its daily limit is reached, for a download or a search, it is left alone for 6 hours; a title that got nothing only because of the limit keeps its turn. Meanwhile the other service is asked alone, and a title it has nothing for is tried again a day or more later, without that lookup counting as one of the four of the next point. With both services at their limit the pass stops.
+4. When a service says its daily limit is reached, for a download or a search, it is left alone for 6 hours from that answer; a title that got nothing only because of the limit keeps its turn. Meanwhile the other service is asked alone, and a title it has nothing for is tried again a day or more later, without that lookup counting as one of the four of the next point. With both services at their limit the pass stops.
 5. A lookup that finds nothing or fails is noted in the `auto_subtitle_lookups` table and tried again after 1, 3, then 7 days, then no more: four lookups in all. A file removed from the library meanwhile is skipped. Three failures in one pass (no network, for example) end it.
 6. Nothing is downloaded for a folder Caramel cannot write in: before each download it makes and removes an empty `.caramel-….part` file, which the library watcher ignores. Each lookup waits its turn with the other background work, held while memory is short and slowed down while a film is playing.
 
@@ -50,7 +50,7 @@ Not compared yet.
 ## Limits
 
 - SubDL allows 2,000 requests a day for Caramel's key, shared by every Caramel server, and 300 downloads a day per address.
-- A build made without the keys (a fork, or one made at home) does not show the card.
+- The card shows only on a server that has a key for at least one of the two services: one built into the binary (release builds), or its own in the environment (`CARAMEL_OPENSUBTITLES_API_KEY`, `CARAMEL_SUBDL_API_KEY`). A build made without the keys (a fork, or one made at home) shows it once one of these is set.
 - A title TMDB does not know is looked for only within a day of an enrichment (the "nothing found" is kept in memory for 24 hours), so its later lookups can come later than said above.
 - Automatic and manual downloads share the same daily limits (OpenSubtitles: 5 a day per address, 10 with a free account), so a large batch of new titles takes days.
 - A film with sound in one of the languages still gets subtitles in it.

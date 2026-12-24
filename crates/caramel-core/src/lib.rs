@@ -6,6 +6,7 @@ pub mod io;
 pub mod load_guard;
 pub mod models;
 pub mod segments;
+pub mod text;
 
 pub use config::{CaramelConfig, DEFAULT_DB_FILENAME, DEFAULT_LISTEN_PORT, DEFAULT_LOG_LEVEL};
 pub use error::{CaramelError, CaramelResult};
@@ -18,6 +19,7 @@ pub use models::{
 pub use segments::{
     ChapterMark, MediaSegment, SegmentKind, SegmentSource, merge_segments, segments_from_chapters,
 };
+pub use text::utf8_or_windows_1252;
 
 #[cfg(test)]
 mod tests {

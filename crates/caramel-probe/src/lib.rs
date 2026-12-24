@@ -1,9 +1,10 @@
-//! Native pure-Rust binary header parser for MKV / WebM (EBML), MP4 / M4V / MOV (ISOBMFF) and
-//! MPEG transport streams (`.ts`, Blu-ray `.m2ts`).
+//! Native pure-Rust binary header parser for MKV / WebM (EBML), MP4 / M4V / MOV (ISOBMFF),
+//! AVI (RIFF) and MPEG transport streams (`.ts`, Blu-ray `.m2ts`).
 //!
 //! Zero external process spawning, zero `unsafe` code, and seek-based payload skipping (`Cluster` /
 //! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
+mod avi;
 pub mod bitstream;
 pub mod bluray;
 pub mod disc_film;
@@ -31,6 +32,8 @@ pub enum ContainerFormat {
     Mp4,
     /// MPEG transport stream: `.ts`, `.mts`, Blu-ray `.m2ts`.
     MpegTs,
+    /// RIFF AVI: `.avi`, `.divx`.
+    Avi,
     Unknown,
 }
 
@@ -46,6 +49,7 @@ pub fn detect_container_by_ext(path: &Path) -> ContainerFormat {
         Some("mkv" | "webm") => ContainerFormat::Matroska,
         Some("mp4" | "m4v" | "mov") => ContainerFormat::Mp4,
         Some("ts" | "mts" | "m2ts") => ContainerFormat::MpegTs,
+        Some("avi" | "divx") => ContainerFormat::Avi,
         _ => ContainerFormat::Unknown,
     }
 }
@@ -54,7 +58,7 @@ pub fn detect_container_by_ext(path: &Path) -> ContainerFormat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResult {
     /// Canonical lowercase container name (`"mkv"`, `"webm"`, `"mp4"`, `"m4v"`, `"mov"`, `"ts"`,
-    /// `"m2ts"`).
+    /// `"m2ts"`, `"avi"`).
     pub container: String,
     /// Total file or stream size in bytes.
     pub size_bytes: u64,
@@ -166,7 +170,8 @@ pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     probe_reader_with_size(&mut reader, size_bytes)
 }
 
-/// Probes a seekable binary stream containing an MKV / WebM / MP4 / M4V / MOV or MPEG transport stream (`.ts`, `.m2ts`) container.
+/// Probes a seekable binary stream containing an MKV / WebM / MP4 / M4V / MOV, AVI or MPEG
+/// transport stream (`.ts`, `.m2ts`) container.
 ///
 /// # Errors
 /// Returns [`CaramelError::Io`] on underlying read/seek failures or
@@ -177,7 +182,8 @@ pub fn probe_reader<R: Read + Seek>(reader: &mut R) -> CaramelResult<ProbeResult
     probe_reader_with_size(reader, size_bytes)
 }
 
-/// Probes an in-memory byte slice containing an MKV / WebM / MP4 / M4V / MOV or MPEG transport stream (`.ts`, `.m2ts`) container.
+/// Probes an in-memory byte slice containing an MKV / WebM / MP4 / M4V / MOV, AVI or MPEG
+/// transport stream (`.ts`, `.m2ts`) container.
 ///
 /// # Errors
 /// Returns [`CaramelError::Validation`] if the container is unsupported or malformed.
@@ -211,6 +217,14 @@ fn probe_reader_with_size<R: Read + Seek>(
         b"ftyp" | b"moov" | b"mdat" | b"free" | b"skip" | b"wide" | b"pnot"
     ) {
         return mp4::parse_mp4(reader, size_bytes);
+    }
+
+    if magic.starts_with(b"RIFF") {
+        let mut head = [0_u8; 12];
+        let got = ts::read_full(reader, &mut head)?;
+        if avi::detect(&head[..got]) {
+            return avi::parse_avi(reader, size_bytes);
+        }
     }
 
     // MPEG-TS: sync byte 0x47 every 188 bytes, or every 192 after a 4-byte timestamp.
@@ -352,6 +366,10 @@ mod tests {
         assert_eq!(
             detect_container_by_ext(Path::new("00001.M2TS")),
             ContainerFormat::MpegTs
+        );
+        assert_eq!(
+            detect_container_by_ext(Path::new("Film.2003.AVI")),
+            ContainerFormat::Avi
         );
         assert_eq!(
             detect_container_by_ext(Path::new("notes.txt")),

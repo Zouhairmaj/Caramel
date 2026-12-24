@@ -593,9 +593,9 @@ pub(crate) async fn save_subtitle(
         .collect();
     files.push(target.clone());
     let tracks = external_subtitle_tracks(file.id, Path::new(&file.path), &files);
-    state
+    let tracks = state
         .db
-        .replace_external_subtitle_tracks(file.id, &tracks)
+        .replace_external_subtitle_tracks(file.id, tracks)
         .await?;
     let track_id = tracks
         .iter()

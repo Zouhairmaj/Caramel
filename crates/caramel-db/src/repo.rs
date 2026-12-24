@@ -1295,28 +1295,58 @@ impl Database {
     }
 
     /// Atomically replace only the external subtitle tracks (files next to the video) of a
-    /// media file, keeping the streams read from the container.
+    /// media file, keeping the streams read from the container. Returns the tracks as stored.
+    ///
+    /// A file that was there already keeps its id and its `stream_index`: a player showing it
+    /// asks for it by one or the other for as long as the film lasts. A new file takes a number
+    /// after all of them.
     pub async fn replace_external_subtitle_tracks(
         &self,
         media_file_id: Uuid,
-        tracks: &[MediaTrack],
-    ) -> CaramelResult<()> {
+        mut tracks: Vec<MediaTrack>,
+    ) -> CaramelResult<Vec<MediaTrack>> {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
 
-        sqlx::query(
-            "DELETE FROM media_tracks WHERE media_file_id = ?1 AND external_path IS NOT NULL",
+        let removed = sqlx::query(
+            "DELETE FROM media_tracks WHERE media_file_id = ?1 AND external_path IS NOT NULL \
+             RETURNING id, stream_index, external_path",
         )
         .bind(media_file_id.to_string())
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
-        insert_media_tracks(&mut tx, media_file_id, tracks).await?;
+        let mut known: HashMap<String, (Uuid, i32)> = HashMap::with_capacity(removed.len());
+        for row in &removed {
+            let id: String = row.try_get("id").map_err(map_sqlx_err)?;
+            known.insert(
+                row.try_get("external_path").map_err(map_sqlx_err)?,
+                (
+                    parse_uuid(&id, "media_tracks.id")?,
+                    row.try_get("stream_index").map_err(map_sqlx_err)?,
+                ),
+            );
+        }
+        // Past the files that went away too: their numbers may still be asked for.
+        let last_known = known.values().map(|(_, index)| *index).max();
+        let mut next_index = last_known.map(|index| index.saturating_add(1));
+        for track in &mut tracks {
+            let path = track.external_path.as_deref();
+            if let Some((id, index)) = path.and_then(|path| known.remove(path)) {
+                track.id = id;
+                track.stream_index = index;
+            } else if let Some(next) = &mut next_index {
+                track.stream_index = *next;
+                *next = next.saturating_add(1);
+            }
+        }
+        insert_media_tracks(&mut tx, media_file_id, &tracks).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
-        Ok(())
+        Ok(tracks)
     }
 
-    /// External subtitle paths of every file in a library, keyed by `media_files.id`.
+    /// External subtitle paths of every file in a library, in no particular order, keyed by
+    /// `media_files.id`.
     pub async fn list_library_external_subtitle_paths(
         &self,
         library_id: Uuid,
@@ -1328,7 +1358,6 @@ impl Database {
             JOIN media_files f ON f.id = t.media_file_id
             JOIN media_items m ON m.id = f.media_item_id
             WHERE m.library_id = ?1 AND t.external_path IS NOT NULL
-            ORDER BY t.stream_index ASC
             "#,
         )
         .bind(library_id.to_string())
