@@ -899,7 +899,7 @@ fn start_of(streams: &[Stream]) -> Option<u64> {
 /// From the earliest first timestamp to the latest last one, over all streams.
 fn duration_of(streams: &[Stream]) -> Option<f64> {
     let span = span_of(streams, start_of(streams)?, 1 << 32)?;
-    (span > 0).then(|| span as f64 / PTS_CLOCK)
+    (span > 0).then_some(span as f64 / PTS_CLOCK)
 }
 
 /// The longest time from `start` to a stream's last timestamp. `limit` and more is a "last"
@@ -952,7 +952,7 @@ fn long_duration<R: Read + Seek>(
             _ => return Ok(None),
         }
     }
-    Ok((before <= span && span - before < span / 2).then(|| span as f64 / PTS_CLOCK))
+    Ok((before <= span && span - before < span / 2).then_some(span as f64 / PTS_CLOCK))
 }
 
 fn fill_video(track: &mut ProbedTrack, stream: &Stream) {
