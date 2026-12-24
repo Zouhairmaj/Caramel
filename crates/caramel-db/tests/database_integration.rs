@@ -2324,16 +2324,20 @@ async fn files_with_raw_quicktime_codes_are_read_again() {
     let movie = sample_movie(lib.id, "Clip", 2020, "");
     db.upsert_media_item(&movie).await.expect("movie");
     let mut files = Vec::new();
-    for (path, codec, read_again) in [
-        ("/media/movies/a.mov", "sowt", true),
-        ("/media/movies/b.mkv", "V_PRORES", true),
-        ("/media/movies/c.mov", "raw ", true),
-        ("/media/movies/d.mov", "pcm_s16le", false),
-        ("/media/movies/e.mkv", "flac", false),
+    for (path, codec, channels, read_again) in [
+        ("/media/movies/a.mov", "sowt", 2, true),
+        ("/media/movies/b.mkv", "V_PRORES", 2, true),
+        ("/media/movies/c.mov", "raw ", 2, true),
+        ("/media/movies/d.mov", "pcm_s16le", 2, false),
+        ("/media/movies/e.mkv", "flac", 8, false),
+        // What was stored for 96 kHz sound.
+        ("/media/movies/f.mov", "alac", 1_089_957_888, true),
+        ("/media/movies/g.mov", "aac", 1_089_957_888, true),
     ] {
         let file = playback_file(&movie, path);
         let mut track = playback_track(&file, TrackKind::Audio, None);
         track.codec = codec.to_owned();
+        track.channels = Some(channels);
         db.upsert_media_file(&file).await.expect("file");
         db.replace_media_tracks(file.id, &[track])
             .await

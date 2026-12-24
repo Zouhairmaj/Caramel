@@ -742,7 +742,8 @@ pub fn build_media_summary_with_options(
         crate::playback::is_hls_container(f) || crate::playback::is_transport_stream(f)
     });
     let mp4_needs_hls_audio = is_mp4
-        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        // A file with sound only goes through HLS too.
+        && video_track.is_none_or(|t| crate::playback::is_hls_video_codec(&t.codec))
         && (audio_tracks_iter().count() > 1
             || audio_track.is_some_and(|t| {
                 crate::playback::is_dolby_audio_codec(&t.codec)
@@ -1415,6 +1416,14 @@ mod tests {
             assert_eq!(summary.audio_tracks[0].needs_conversion, converted);
             assert_eq!(summary.audio_tracks[0].codec, shown);
             assert_eq!(summary.specs.audio_format, shown);
+        }
+        // The same without a picture: an album in a single file.
+        let f = file(&item, "/m/a.m4v");
+        for (codec, converted) in [("alac", true), ("aac", false)] {
+            let tracks = [track(&f, TrackKind::Audio, codec, true)];
+            let files = std::slice::from_ref(&f);
+            let summary = build_media_summary(&item, files, &tracks, &[], Vec::new(), None);
+            assert_eq!(summary.hls_url.is_some(), converted, "sound only ({codec})");
         }
         // A Matroska file goes through HLS anyway: nothing to tell the player.
         let f = file(&item, "/m/a.mkv");

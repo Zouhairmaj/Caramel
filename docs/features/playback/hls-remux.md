@@ -24,7 +24,7 @@ A film in MKV (or a TV recording in TS / M2TS, `CAR-104`) plays in Chrome, Safar
 
 AAC and Dolby Digital sound is copied. When a film has none of these, its FLAC, ALAC, Opus, Vorbis, MP3 or PCM track is converted to Opus, like DTS and TrueHD; before 0.6.0-beta.2 such an MKV played without sound (`CAR-387`). A video filmed with a phone held upright stays upright.
 
-An MP4, M4V or MOV plays directly, but Chrome plays its ALAC sound silent, and PCM sound in 64-bit floats, big-endian 32 bits or signed 8 bits not at all: there the file goes through HLS and that sound is converted to Opus (`CAR-388`). Safari keeps playing ALAC from the file.
+An MP4, M4V or MOV plays directly, but Chrome plays its ALAC sound silent, and PCM sound in 64-bit floats, big-endian 32 bits or signed 8 bits not at all: there the file goes through HLS and that sound is converted to Opus (`CAR-388`), also when the file holds sound only. Safari keeps playing ALAC from the file.
 
 ## How it works
 

@@ -981,20 +981,22 @@ fn parse_elst(b: &[u8]) -> Option<(i64, u64)> {
     Some((0, delay))
 }
 
-/// Where each chunk of a track of `n` samples starts, and how many samples it holds.
-fn chunk_runs(stbl: &[u8], n: usize) -> Option<Vec<(u64, u32)>> {
+/// Where each chunk of a track of `n` samples starts, and how many samples it holds; an item is
+/// `None` where the table is cut. Read as it is asked for: the count in a file may be a lie, and
+/// uncompressed sound has far more samples than any other track.
+fn chunk_runs(stbl: &[u8], n: usize) -> Option<impl Iterator<Item = Option<(u64, u32)>> + use<'_>> {
     // Chunk offsets.
-    let chunks: Vec<u64> = if let Some(stco) = child(stbl, b"stco") {
-        let count = be32(stco, 4)? as usize;
-        (0..count.min(n.max(1).saturating_mul(2)))
-            .map(|i| be32(stco, 8 + i * 4).map(u64::from))
-            .collect::<Option<_>>()?
-    } else {
-        let co64 = child(stbl, b"co64")?;
-        let count = be32(co64, 4)? as usize;
-        (0..count.min(n.max(1).saturating_mul(2)))
-            .map(|i| be64(co64, 8 + i * 8))
-            .collect::<Option<_>>()?
+    let (offsets, wide) = match child(stbl, b"stco") {
+        Some(stco) => (stco, false),
+        None => (child(stbl, b"co64")?, true),
+    };
+    let count = (be32(offsets, 4)? as usize).min(n.max(1).saturating_mul(2));
+    let offset_of = move |i: usize| {
+        if wide {
+            be64(offsets, 8 + i * 8)
+        } else {
+            be32(offsets, 8 + i * 4).map(u64::from)
+        }
     };
 
     // Sample-to-chunk runs: (first_chunk (1-based), samples_per_chunk).
@@ -1010,25 +1012,19 @@ fn chunk_runs(stbl: &[u8], n: usize) -> Option<Vec<(u64, u32)>> {
     }
 
     let mut run = 0usize;
-    Some(
-        chunks
-            .into_iter()
-            .zip(1u32..)
-            .map(|(offset, chunk_no)| {
-                while runs
-                    .get(run + 1)
-                    .is_some_and(|(first, _)| *first <= chunk_no)
-                {
-                    run += 1;
-                }
-                let per_chunk = runs
-                    .get(run)
-                    .filter(|(first, _)| *first <= chunk_no)
-                    .map_or(0, |(_, spc)| *spc);
-                (offset, per_chunk)
-            })
-            .collect(),
-    )
+    Some((0..count).zip(1u32..).map(move |(i, chunk_no)| {
+        while runs
+            .get(run + 1)
+            .is_some_and(|(first, _)| *first <= chunk_no)
+        {
+            run += 1;
+        }
+        let per_chunk = runs
+            .get(run)
+            .filter(|(first, _)| *first <= chunk_no)
+            .map_or(0, |(_, spc)| *spc);
+        Some((offset_of(i)?, per_chunk))
+    }))
 }
 
 /// The sample table of an uncompressed track whose samples are one moment of sound each, as
@@ -1048,9 +1044,16 @@ fn parse_pcm_sample_table(stbl: &[u8], frame_bytes: u32) -> Option<Option<Vec<Sa
 }
 
 fn pcm_blocks(stbl: &[u8], frames: u32, frame_bytes: u32) -> Option<Vec<Sample>> {
+    // Every chunk with sound makes a block or more: a file with too many is refused before any
+    // is kept.
+    let chunks = child(stbl, b"stco").or_else(|| child(stbl, b"co64"))?;
+    if be32(chunks, 4)? as usize > MAX_SAMPLES_PER_TRACK {
+        return None;
+    }
     let mut samples = Vec::new();
     let mut done = 0u32;
-    for (mut offset, per_chunk) in chunk_runs(stbl, frames as usize)? {
+    for chunk in chunk_runs(stbl, frames as usize)? {
+        let (mut offset, per_chunk) = chunk?;
         let mut left = per_chunk.min(frames - done);
         while left > 0 {
             if samples.len() >= MAX_SAMPLES_PER_TRACK {
@@ -1109,8 +1112,8 @@ fn parse_sample_table(stbl: &[u8]) -> Option<Vec<Sample>> {
     let n = sizes.len();
 
     let mut samples = Vec::with_capacity(n);
-    for (chunk_offset, per_chunk) in chunk_runs(stbl, n)? {
-        let mut offset = chunk_offset;
+    for chunk in chunk_runs(stbl, n)? {
+        let (mut offset, per_chunk) = chunk?;
         let from = samples.len();
         for &size in sizes[from..].iter().take(per_chunk as usize) {
             samples.push(Sample {

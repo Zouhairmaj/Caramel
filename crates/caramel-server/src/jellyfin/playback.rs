@@ -778,11 +778,12 @@ pub async fn playback_info(
                 };
                 let night_query = night_mode_real_track
                     .map(|t| format!("&audio_track={}&night=1", t.stream_index))
-                    // A TS recording names its track even when nobody chose it, so that what is
-                    // announced below is always what plays.
+                    // A TS recording or an MP4 file names its track even when nobody chose it, so
+                    // that what is announced below is always what plays: the remux of an MP4
+                    // takes the first track, whichever one the file marks as default.
                     .or_else(|| {
                         wanted_audio
-                            .or(remux_audio.filter(|_| is_ts))
+                            .or(remux_audio.filter(|_| is_ts || is_mp4_container(f)))
                             .map(|t| format!("&audio_track={}", t.stream_index))
                     })
                     .unwrap_or_default();
