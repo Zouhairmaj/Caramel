@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
@@ -33,7 +33,7 @@ use crate::state::AppState;
 const SETTINGS_FILENAME: &str = ".auto_subtitles";
 /// Between two passes nothing asked for: a title is due again, or a daily limit is over.
 const PASS_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// How long a service that reached its daily limit is left alone.
+/// How long a service that reached its daily limit is left alone, from its refusal.
 const LIMIT_PAUSE: TimeDelta = TimeDelta::hours(6);
 /// Between two searches: both services limit requests per second.
 const BETWEEN_SEARCHES: Duration = Duration::from_millis(500);
@@ -156,6 +156,20 @@ enum Lookup {
     Failed(String),
 }
 
+/// The time during a pass: one can last hours, held while films play or memory is short.
+#[derive(Debug, Clone, Copy)]
+struct PassClock {
+    /// The time the pass was given, and when that was.
+    now: DateTime<Utc>,
+    started: Instant,
+}
+
+impl PassClock {
+    fn now(self) -> DateTime<Utc> {
+        self.now + self.started.elapsed()
+    }
+}
+
 /// The background work, with what it remembers between two passes.
 #[derive(Debug, Default)]
 pub struct AutoSubtitles {
@@ -174,6 +188,10 @@ impl AutoSubtitles {
         state: &AppState,
         now: DateTime<Utc>,
     ) -> CaramelResult<PassReport> {
+        let clock = PassClock {
+            now,
+            started: Instant::now(),
+        };
         let mut report = PassReport::default();
         self.paused.retain(|(_, until)| *until > now);
         let Some(since) = load_settings(&state.data_dir).await?.since else {
@@ -201,7 +219,7 @@ impl AutoSubtitles {
                 load_guard::wait_turn(load_guard::METADATA).await;
                 report.searched += 1;
                 let outcome = self
-                    .look_up(state, file_id, &language, now)
+                    .look_up(state, file_id, &language, clock)
                     .await
                     .unwrap_or_else(|err| Lookup::Failed(err.message));
                 let saved = matches!(outcome, Lookup::Saved);
@@ -259,7 +277,7 @@ impl AutoSubtitles {
         state: &AppState,
         file_id: Uuid,
         language: &str,
-        now: DateTime<Utc>,
+        clock: PassClock,
     ) -> ApiResult<Lookup> {
         let (file, item, video) = resolve_video(state, file_id).await?;
         let query = query_for(state, &item, video.clone(), vec![language.to_owned()]).await?;
@@ -269,7 +287,7 @@ impl AutoSubtitles {
         let (limited, failed): (Vec<_>, Vec<_>) =
             found.errors.into_iter().partition(|error| error.limited);
         for error in limited {
-            self.pause(error.provider, now);
+            self.pause(error.provider, clock.now());
         }
         if picks.is_empty() {
             return Ok(match failed.into_iter().next() {
@@ -288,7 +306,7 @@ impl AutoSubtitles {
                     return Ok(Lookup::Saved);
                 }
                 Err(err) if err.code == DOWNLOAD_LIMIT => {
-                    self.pause(provider, now);
+                    self.pause(provider, clock.now());
                     limited = true;
                 }
                 Err(err) => failed = Some(err.message),
