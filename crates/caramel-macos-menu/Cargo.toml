@@ -13,7 +13,7 @@ build = "build.rs"
 # Empty on every other OS. Kept out of caramel-server so that crate stays `unsafe`-free:
 # talking to Swift needs a few `unsafe` FFI calls, all in src/lib.rs.
 [target.'cfg(target_os = "macos")'.dependencies]
-tray-icon = { version = "0.28.0", default-features = false }
+tray-icon = { version = "0.29.0", default-features = false }
 
 # Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: this crate is the
 # only place where Caramel needs `unsafe`, for the FFI calls into the Swift menu. It is
